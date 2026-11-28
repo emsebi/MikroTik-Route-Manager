@@ -424,13 +424,13 @@ def user_principal(username, service='ppp'):
     if service not in ('ppp','hotspot'):
         raise ValueError('Unsupported connection type')
     username = username.strip()
-    if not re.fullmatch(r'[^\\s:]{1,100}', username):
+    if not re.fullmatch(r'[^\s:]{1,100}', username):
         raise ValueError('Username must be 1-100 characters without spaces')
     return service + ':' + username
 
 
 def save_user_groups(principal, group_ids):
-    if not re.fullmatch(r'(ppp|hotspot):[^\\s:]{1,100}', principal):
+    if not re.fullmatch(r'(ppp|hotspot):[^\s:]{1,100}', principal):
         raise ValueError('Invalid MikroTik user identity')
     groups = [g for g in all_groups() if g['options']]
     group_by_id = {g['id']:g for g in groups}
@@ -446,7 +446,7 @@ def save_user_groups(principal, group_ids):
 
 
 def delete_user_groups(principal):
-    if not re.fullmatch(r'(ppp|hotspot):[^\\s:]{1,100}', principal):
+    if not re.fullmatch(r'(ppp|hotspot):[^\s:]{1,100}', principal):
         raise ValueError('Invalid MikroTik user identity')
     with db() as cx:
         cx.execute('DELETE FROM policies WHERE principal=?',(principal,))
@@ -666,6 +666,7 @@ def render(body, title='انتخاب مسیر', message=''):
     .active-item{{padding:7px 12px;border-radius:10px;background:#e5f7ed;color:#196a41;font-size:12px;font-weight:700}}
     .empty-state{{padding:10px 0 6px;color:#79879b;font-size:14px}}
     .footer-note{{font-size:11px;text-align:center;color:#9ba6b7;margin-top:27px}}
+    .permission-checks{{display:flex;gap:10px;flex-wrap:wrap;margin:11px 0 17px}}.permission-option{{display:inline-flex;align-items:center;padding:9px 13px;background:#f5f8fe;border:1px solid #dfebfc;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px}}.permission-record{{border-top:1px solid #e4eaf4;padding:13px 0}}.permission-record summary{{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}.permission-record form{{margin:12px 0 0}}
     .profile-editor{{margin:8px 0 0}}.profile-lists{{display:grid;gap:9px;margin:11px 0}}.profile-list-row{{display:flex;align-items:center;gap:9px}}.profile-list-row input{{flex:1;min-width:0}}.profile-list-row button{{background:#edf2fc!important;color:#6a7c97!important;padding:8px 12px!important}}.subtle-form{{display:inline-block;margin:8px 0}}details.card>summary{{cursor:pointer;font-weight:700;font-size:15px}}details.card[open]>summary{{margin-bottom:13px}}.profile-label{{font-size:13px;font-weight:700}}.profile-actions{{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:12px}}.profile-actions button.secondary{{background:#edf2fc;color:#2554a6}}.profile-actions .danger-btn{{background:#fff1f1!important;color:#b13333!important}}
     label{{display:block;padding:6px 0}}
     input[type=text],input[type=password],input[type=number],select{{box-sizing:border-box;padding:10px;border:1px solid #bcc7d4;border-radius:8px;width:100%;font-size:14px}}
@@ -707,6 +708,10 @@ document.addEventListener('click', function(event) {
   }
   const del = event.target.closest('[data-delete-group]');
   if (del && !window.confirm('این پروفایل و لیست‌های آن حذف شوند؟')) {
+    event.preventDefault();
+  }
+  const delUser = event.target.closest('[data-delete-user]');
+  if (delUser && !window.confirm('دسترسی ثبت‌شده این کاربر حذف شود؟')) {
     event.preventDefault();
   }
 });
@@ -1147,13 +1152,11 @@ a:hover{text-decoration:underline}
         csrf = self.csrf_field()
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
         groups = all_groups()
-        body = f'<section class="card hero"><h1>مدیریت پروفایل‌های مسیر</h1><p class="muted">هر گروه یک مسیر مستقل است و شامل یک یا چند Address List می‌شود. رمز و آیکن هر گروه اختیاری است.</p></section>'
+        body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
         body += f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
         <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
         <label class="profile-label">آیکن گروه<input name="icon" value="🌐" maxlength="8" placeholder="🌐"></label>
-        <label><input type="checkbox" name="require_password" value="1"> 🔒 برای انتخاب این گروه رمز لازم باشد</label>
-        <label>رمز گروه (اختیاری)<input type="password" name="group_password" autocomplete="new-password" placeholder="فقط اگر تیک رمز فعال است"></label>
         <label class="profile-label">Address List</label>
         <div class="profile-lists">
           <div class="profile-list-row"><input name="list_name" placeholder="نام Address List روی میکروتیک" required><button class="secondary" type="button" data-remove-list>×</button></div>
@@ -1167,6 +1170,42 @@ a:hover{text-decoration:underline}
                 f'<option value="{g["id"]}" {"selected" if g["is_default"] else ""}>{escape(g["name"])}</option>'
                 for g in active_groups)
             body += '</select><button>ذخیره پیش‌فرض</button></div></form><p class="muted">این انتخاب برای کاربرانی اعمال می‌شود که هنوز انتخابی ذخیره نکرده‌اند.</p></section>'
+        # Permissions are intentionally based on the RouterOS username, NEVER on IP.
+        body += f'<section class="card"><h2>دسترسی کاربران</h2><p class="muted">نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.</p>'
+        body += f'<form method="post" action="/admin/user/save">{csrf}<div class="grid">'
+        body += '<label>نام کاربر<input type="text" name="username" placeholder="مثلاً EMSebi1" maxlength="100" autocomplete="off" required></label>'
+        body += '<label>نوع اتصال<select name="service"><option value="ppp">VPN / PPP</option><option value="hotspot">HotSpot</option></select></label></div>'
+        body += '<h3>دسترسی به انتخاب گروه‌ها</h3><div class="permission-checks">'
+        for group in active_groups:
+            body += (f'<label class="permission-option"><input type="checkbox" name="group_id" value="{group["id"]}">'
+                     + escape(group['icon']) + ' ' + escape(group['name']) + '</label>')
+        body += '</div><p class="muted">گروهی انتخاب نشود، کاربر اجازه تغییر مسیر ندارد.</p><button type="submit">ذخیره دسترسی کاربر</button></form></section>'
+        body += '<section class="card"><h2>دسترسی‌های ثبت‌شده</h2>'
+        if not policies:
+            body += '<p class="muted">هنوز دسترسی اختصاصی برای هیچ کاربری ثبت نشده است.</p>'
+        for policy in policies:
+            principal = policy['principal']
+            service, user = principal.split(':',1) if ':' in principal else ('ppp',principal)
+            allowed_ids = set(json.loads(policy['allowed'])) if policy['can_change'] else set()
+            permitted_groups = [
+                g for g in active_groups if {o['id'] for o in g['options']}.issubset(allowed_ids)]
+            names = '، '.join(g['name'] for g in permitted_groups) or 'بدون دسترسی'
+            body += (f'<details class="permission-record"><summary><strong>{escape(user)}</strong> '
+                     + f'<span class="muted">({escape(service)})</span> '
+                     + f'<span class="pill">{escape(names)}</span></summary>'
+                     + f'<form action="/admin/user/save" method="post">{csrf}'
+                     + f'<input type="hidden" name="principal" value="{escape(principal)}">'
+                     + '<h3>ویرایش گروه‌های مجاز</h3><div class="permission-checks">')
+            for group in active_groups:
+                enabled = {o['id'] for o in group['options']}.issubset(allowed_ids)
+                body += (f'<label class="permission-option"><input type="checkbox" name="group_id" '
+                         + f'value="{group["id"]}" {"checked" if enabled else ""}>'
+                         + escape(group['icon']) + ' ' + escape(group['name']) + '</label>')
+            body += ('</div><button type="submit">ذخیره تغییرات</button></form>'
+                     + f'<form class="subtle-form" method="post" action="/admin/user/delete">{csrf}'
+                     + f'<input type="hidden" name="principal" value="{escape(principal)}">'
+                     + '<button type="submit" class="danger-btn" data-delete-user>حذف دسترسی کاربر</button></form></details>')
+        body += '</section>'
         body += '<h2 style="margin:24px 3px 10px">گروه‌های موجود · ویرایش یا حذف</h2>'
         for group in groups:
             default_note = '<span class="pill live">پیش‌فرض</span>' if group['is_default'] else ''
@@ -1176,8 +1215,6 @@ a:hover{text-decoration:underline}
                      + f'<input type="hidden" name="group_id" value="{group["id"]}">'
                      + f'<label class="profile-label">نام گروه<input name="name" required maxlength="70" value="{escape(group["name"])}"></label>'
                      + f'<label class="profile-label">آیکن گروه<input name="icon" maxlength="8" value="{escape(group["icon"])}"></label>'
-                     + f'<label><input type="checkbox" name="require_password" value="1" {"checked" if group["requires_password"] else ""}> 🔒 برای انتخاب این گروه رمز لازم باشد</label>'
-                     + '<label>رمز گروه<input type="password" name="group_password" autocomplete="new-password" placeholder="خالی = رمز فعلی بدون تغییر"></label>'
                      + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
             for option in group['options']:
                 body += (f'<div class="profile-list-row"><input name="list_name" '
@@ -1202,24 +1239,30 @@ a:hover{text-decoration:underline}
         <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
         <button>ذخیره اتصال</button></form></details>'''
         body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len(sessions)})</h2><span class="muted">از نشست‌های فعال میکروتیک خوانده می‌شوند</span></div></section>'
+        user_sessions = {}
         for sess in sessions:
-            principal = sess['principal']
+            user_sessions.setdefault(sess['principal'],[]).append(sess)
+        for principal, connections in user_sessions.items():
             selected_ids = set(selection_for(principal))
             active_names = [
                 g['name'] for g in groups if g['options']
-                and {o['id'] for o in g['options']}.issubset(selected_ids)
+                and {o['id'] for o in g['options']} == selected_ids
             ]
-            names = '، '.join(active_names) if active_names else 'بدون پروفایل'
-            body += (f'<section class="card"><div class="row"><strong>{escape(sess["name"])}</strong>'
-                     f'<span class="pill">{escape(sess["ip"])} · {escape(sess["kind"])}</span></div>'
-                     f'<p class="muted">پروفایل‌های انتخاب‌شده: {escape(names)}</p></section>')
+            name = active_names[0] if active_names else 'بدون پروفایل'
+            user = connections[0]['name']
+            ips = '، '.join(escape(x['ip']) for x in connections)
+            granted = get_policy(principal)
+            grants = [g['name'] for g in active_groups
+                      if granted['can_change'] and {o['id'] for o in g['options']}.issubset(set(granted['allowed']))]
+            body += (f'<section class="card"><div class="row"><strong>{escape(user)}</strong>'
+                     + f'<span class="pill">{len(connections)} اتصال · {ips}</span></div>'
+                     + f'<p class="muted">پروفایل فعال: {escape(name)} · گروه‌های مجاز: '
+                     + escape('، '.join(grants) or 'تعریف نشده') + '</p></section>')
         body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'
         body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
         for r in auditrows:
             body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
         body += '</table></section>'
-        if policies:
-            body += '<section class="card"><h2>مجوزهای ثبت‌شده</h2>'+''.join(f'<p>{escape(p["principal"])} · {"مجاز" if p["can_change"] else "محدود"}</p>' for p in policies)+'</section>'
         self.send_html(render(body,'مدیریت'))
 
 
