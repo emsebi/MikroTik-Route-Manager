@@ -1308,17 +1308,18 @@ a:hover{text-decoration:underline}
         # Read-only suggestions from RouterOS. Admin may still enter a custom value.
         known_lists = []
         known_users = {'ppp':set(), 'hotspot':set()}
-        try:
-            known_lists = sorted({str(x['list']) for x in (
-                router_request('GET','ip/firewall/address-list') or []) if x.get('list')})[:400]
-        except Exception:
-            pass
-        for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+        if not router_error:
             try:
-                known_users[mode] = {str(x['name']) for x in (
-                    router_request('GET',endpoint) or []) if x.get('name')}
+                known_lists = sorted({str(x['list']) for x in (
+                    router_request('GET','ip/firewall/address-list') or []) if x.get('list')})[:400]
             except Exception:
                 pass
+            for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+                try:
+                    known_users[mode] = {str(x['name']) for x in (
+                        router_request('GET',endpoint) or []) if x.get('name')}
+                except Exception:
+                    pass
         with db() as cx:
             groups = [dict(r) for r in cx.execute('SELECT * FROM groups ORDER BY id')]
             policies = [dict(r) for r in cx.execute('SELECT * FROM policies ORDER BY principal')]
