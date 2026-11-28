@@ -1059,41 +1059,67 @@ a:hover{text-decoration:underline}
         tls_checked = setting('router_verify_tls','true').lower() in ('true','1','yes')
         csrf = self.csrf_field()
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
-        body = f'''<div class="row"><h2>مدیریت · {escape(self.admin_name())}</h2><a href="/logout">خروج</a></div>
-        <section class="card"><h2>اتصال MikroTik</h2><p class="muted">{testmsg}. فقط کانتینر به REST API روتر متصل می‌شود؛ رمز به مرورگر کاربران ارسال نمی‌شود.</p>
-        <form method="post" action="/admin/router">{csrf}<div class="grid"><label>IP یا DNS روتر<input name="host" value="{escape(host)}" required></label>
+        groups = all_groups()
+        body = f'<section class="card hero"><h1>مدیریت پروفایل‌های مسیر</h1><p class="muted">هر گروه شامل یک یا چند Address List است. کاربر با یک لمس همه لیست‌های آن گروه را انتخاب می‌کند.</p></section>'
+        body += f'''<section class="card"><h2>ساخت گروه جدید</h2>
+        <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
+        <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Iran" maxlength="70" required></label>
+        <label class="profile-label">Address List</label>
+        <div class="profile-lists">
+          <div class="profile-list-row"><input name="list_name" placeholder="نام Address List روی میکروتیک" required><button class="secondary" type="button" data-remove-list>×</button></div>
+        </div>
+        <div class="profile-actions"><button type="button" class="secondary" data-add-list>+ افزودن Address List</button><button type="submit">ایجاد گروه</button></div>
+        </form></section>'''
+        active_groups = [g for g in groups if g['options']]
+        if active_groups:
+            body += f'<section class="card"><h2>پروفایل پیش‌فرض کاربران جدید</h2><form method="post" action="/admin/group/default">{csrf}<div class="grid"><select name="group_id">'
+            body += ''.join(
+                f'<option value="{g["id"]}" {"selected" if g["is_default"] else ""}>{escape(g["name"])}</option>'
+                for g in active_groups)
+            body += '</select><button>ذخیره پیش‌فرض</button></div></form><p class="muted">این انتخاب برای کاربرانی اعمال می‌شود که هنوز انتخابی ذخیره نکرده‌اند.</p></section>'
+        body += '<h2 style="margin:24px 3px 10px">گروه‌های موجود · ویرایش یا حذف</h2>'
+        for group in groups:
+            default_note = '<span class="pill live">پیش‌فرض</span>' if group['is_default'] else ''
+            body += (f'<details class="card"><summary>{escape(group["name"])} · '
+                     f'{len(group["options"])} Address List {default_note}</summary>'
+                     + f'<form method="post" action="/admin/group/save" class="profile-editor">{csrf}'
+                     + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                     + f'<label class="profile-label">نام گروه<input name="name" required maxlength="70" value="{escape(group["name"])}"></label>'
+                     + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
+            for option in group['options']:
+                body += (f'<div class="profile-list-row"><input name="list_name" '
+                         f'value="{escape(option["list_name"])}" required>'
+                         '<button type="button" class="secondary" data-remove-list>×</button></div>')
+            if not group['options']:
+                body += ('<div class="profile-list-row"><input name="list_name" placeholder="Address List" required>'
+                         '<button type="button" class="secondary" data-remove-list>×</button></div>')
+            body += ('</div><div class="profile-actions"><button type="button" class="secondary" data-add-list>'
+                     '+ افزودن Address List</button><button type="submit">ذخیره تغییرات</button>'
+                     '</div></form>')
+            body += (f'<form class="subtle-form" method="post" action="/admin/group/delete">{csrf}'
+                     f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                     '<button type="submit" class="danger-btn" data-delete-group>حذف گروه</button></form></details>')
+        body += f'''<details class="card"><summary>تنظیمات اتصال MikroTik</summary>
+        <p class="muted">{escape(testmsg)}. اتصال از طریق REST API است.</p>
+        <form method="post" action="/admin/router">{csrf}<div class="grid">
+        <label>IP یا DNS روتر<input name="host" value="{escape(host)}" required></label>
         <label>پورت HTTPS REST<input type="number" min="1" max="65535" name="port" value="{port}" required></label>
         <label>نام کاربری API روتر<input name="username" value="{escape(router_user)}" required></label>
         <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
-        <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> اعتبارسنجی گواهی HTTPS (برای محیط عملیاتی روشن)</label>
-        <button>ذخیره اتصال روتر</button></form></section>
-        <div class="grid"><section class="card"><h2>گروه جدید</h2><form method="post" action="/admin/group">{csrf}<label>عنوان گروه<input name="name" placeholder="مثلاً VPN / Iran / WAN" required></label><button>ساخت گروه</button></form></section>
-        <section class="card"><h2>گزینه Address List</h2><form method="post" action="/admin/option">{csrf}<label>گروه<select name="group">'''
-        body += ''.join(f'<option value="{g["id"]}">{escape(g["name"])}</option>' for g in groups)
-        body += '''</select></label><label>عنوان نمایشی<input name="name" placeholder="آلمان" required></label><label>نام واقعی Address List<input name="list" placeholder="Route-Germany" required></label>
-        <label><input name="default" type="checkbox" value="1"> فعال به‌صورت پیش‌فرض برای کاربر جدید</label><button>افزودن گزینه</button></form></section></div>'''
-        body += f'<section class="card"><h2>Address List پیش‌فرض برای کاربر جدید</h2><form method="post" action="/admin/default">{csrf}<select name="default_list">'
-        body += ''.join(f'<option value="{escape(o["list_name"])}" {"selected" if o["is_default"] else ""}>{escape(o["group_name"])} / {escape(o["name"])} — {escape(o["list_name"])}</option>' for o in options)
-        body += '</select><button>ذخیره پیش‌فرض</button></form><p class="muted">فقط روی کاربرانی که هنوز انتخاب ذخیره‌شده ندارند اعمال می‌شود.</p></section>'
-        body += '<section class="card"><h2>گزینه‌های تعریف‌شده</h2><p class="muted">'+(' · '.join(f'{escape(o["group_name"])} / {escape(o["name"])} → <code>{escape(o["list_name"])}</code>{" (پیش‌فرض)" if o["is_default"] else ""}' for o in options) if options else 'هنوز گزینه‌ای تعریف نشده است.')+'</p></section>'
-        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len(sessions)})</h2><form method="post" action="/admin/sync">{csrf}<button class="secondary">اعمال تنظیمات همه کاربران آنلاین</button></form></div></section>'
+        <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
+        <button>ذخیره اتصال</button></form></details>'''
+        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len(sessions)})</h2><span class="muted">از نشست‌های فعال میکروتیک خوانده می‌شوند</span></div></section>'
         for sess in sessions:
             principal = sess['principal']
-            pol = get_policy(principal)
-            selected = selection_for(principal)
-            body += f'<section class="card"><div class="row"><h2>{escape(principal)}</h2><span class="pill">{escape(sess["ip"])} · {escape(sess["kind"])}</span></div><div class="grid">'
-            body += f'<form method="post" action="/admin/permission">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><h3>مجوزهای کاربر</h3><label><input type="checkbox" name="can_change" value="1" {"checked" if pol["can_change"] else ""}> اجازه تغییر مسیر</label>'
-            for o in options:
-                body += f'<label><input type="checkbox" name="allowed" value="{o["id"]}" {"checked" if o["id"] in pol["allowed"] else ""}> {escape(o["group_name"])} / {escape(o["name"])}</label>'
-            body += '<button class="secondary">ذخیره مجوز</button></form>'
-            body += f'<form method="post" action="/admin/selection">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><h3>تغییر مسیر توسط مدیر</h3>'
-            for o in options:
-                body += f'<label><input type="checkbox" name="option" value="{o["id"]}" {"checked" if o["id"] in selected else ""}> {escape(o["group_name"])} / {escape(o["name"])}</label>'
-            body += '<button>اعمال مسیر کاربر</button></form></div></section>'
-        body += f'<div class="grid"><section class="card"><h2>مجوز کاربر آفلاین</h2><form method="post" action="/admin/permission">{csrf}<label>شناسه کامل<input name="principal" placeholder="ppp:EMS1 یا hotspot:User1" required></label><label><input name="can_change" type="checkbox" value="1"> اجازه تغییر</label>'
-        for o in options:
-            body += f'<label><input type="checkbox" name="allowed" value="{o["id"]}"> {escape(o["group_name"])} / {escape(o["name"])}</label>'
-        body += f'<button>ذخیره مجوز</button></form></section><section class="card"><h2>مدیر جدید</h2><form method="post" action="/admin/new-admin">{csrf}<label>نام کاربری<input name="username" required></label><label>رمز عبور<input type="password" name="password" required></label><button>ایجاد مدیر</button></form></section></div>'
+            selected_ids = set(selection_for(principal))
+            active_names = [
+                g['name'] for g in groups if g['options']
+                and {o['id'] for o in g['options']}.issubset(selected_ids)
+            ]
+            names = '، '.join(active_names) if active_names else 'بدون پروفایل'
+            body += (f'<section class="card"><div class="row"><strong>{escape(sess["name"])}</strong>'
+                     f'<span class="pill">{escape(sess["ip"])} · {escape(sess["kind"])}</span></div>'
+                     f'<p class="muted">پروفایل‌های انتخاب‌شده: {escape(names)}</p></section>')
         body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'
         body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
         for r in auditrows:
