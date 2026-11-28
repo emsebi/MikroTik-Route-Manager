@@ -103,7 +103,7 @@ class WebTest(unittest.TestCase):
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
             before=set(app.selection_for('ppp:TEST'))
             page=self.opener.open(self.url+'/',timeout=5).read().decode()
-            self.assertIn('بدون مجوز',page)
+            self.assertNotIn('Germany',page)  # Unauthorized profiles are hidden.
             self.assertIn('نام کاربر',page)
             with self.assertRaises(urllib.error.HTTPError) as denied:
                 self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
