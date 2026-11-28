@@ -141,6 +141,8 @@ def init_db():
             cx.execute("ALTER TABLE groups ADD COLUMN icon TEXT NOT NULL DEFAULT '🌐'")
         if 'password_hash' not in group_columns:
             cx.execute("ALTER TABLE groups ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
+        # Profile access is now controlled by per-username group permissions; no group passwords.
+        cx.execute("UPDATE groups SET password_hash='' WHERE password_hash!=''")
         # Router endpoint may be supplied initially, everything else is configurable in the panel.
         initial = {
             'router_host': os.getenv('MIKROTIK_HOST','192.168.88.1'),
@@ -414,7 +416,40 @@ def delete_group(group_id):
 def get_policy(principal):
     with db() as cx:
         row = cx.execute('SELECT * FROM policies WHERE principal=?', (principal,)).fetchone()
-    return {'can_change':bool(row['can_change']),'allowed':json.loads(row['allowed'])} if row else {'can_change':True,'allowed':[o['id'] for o in all_options()]}
+    return {'can_change':bool(row['can_change']),'allowed':json.loads(row['allowed'])} if row else {'can_change':False,'allowed':[]}
+
+
+def user_principal(username, service='ppp'):
+    """Map a typed MikroTik username to the existing PPP/HotSpot policy key."""
+    if service not in ('ppp','hotspot'):
+        raise ValueError('Unsupported connection type')
+    username = username.strip()
+    if not re.fullmatch(r'[^\\s:]{1,100}', username):
+        raise ValueError('Username must be 1-100 characters without spaces')
+    return service + ':' + username
+
+
+def save_user_groups(principal, group_ids):
+    if not re.fullmatch(r'(ppp|hotspot):[^\\s:]{1,100}', principal):
+        raise ValueError('Invalid MikroTik user identity')
+    groups = [g for g in all_groups() if g['options']]
+    group_by_id = {g['id']:g for g in groups}
+    ids = set(group_ids)
+    if not ids.issubset(group_by_id):
+        raise ValueError('Unknown or empty group')
+    allowed_options = sorted({o['id'] for g in groups if g['id'] in ids for o in g['options']})
+    with db() as cx:
+        cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?) '
+                   'ON CONFLICT(principal) DO UPDATE SET can_change=excluded.can_change,allowed=excluded.allowed',
+                   (principal,int(bool(ids)),json.dumps(allowed_options)))
+    return allowed_options
+
+
+def delete_user_groups(principal):
+    if not re.fullmatch(r'(ppp|hotspot):[^\\s:]{1,100}', principal):
+        raise ValueError('Invalid MikroTik user identity')
+    with db() as cx:
+        cx.execute('DELETE FROM policies WHERE principal=?',(principal,))
 
 
 def selection_for(principal):
@@ -434,8 +469,8 @@ def audit(actor, target, action, details):
                    (int(time.time()), actor, target, action, json.dumps(details,ensure_ascii=False)))
 
 
-def authorize_profile(principal, group_id, password, ip):
-    """Verify target profile access before ANY network changes."""
+def authorize_profile(principal, group_id, password='', ip=''):
+    """Only explicitly granted username + group IDs may switch route profiles."""
     group = next((g for g in all_groups() if g['id'] == group_id), None)
     if not group or not group['options']:
         raise ValueError('Profile not found')
@@ -443,24 +478,6 @@ def authorize_profile(principal, group_id, password, ip):
     target = {o['id'] for o in group['options']}
     if not policy['can_change'] or not target.issubset(set(policy['allowed'])):
         raise PermissionError('This profile is unavailable to your account')
-    # Admin-controlled, per-profile optional passcode, stored as salted PBKDF2 hash.
-    with db() as cx:
-        row = cx.execute('SELECT password_hash FROM groups WHERE id=?',(group_id,)).fetchone()
-    record = row['password_hash'] if row else ''
-    if record:
-        key = (ip,group_id)
-        now = time.monotonic()
-        with PROFILE_ATTEMPTS_LOCK:
-            recent = [t for t in PROFILE_ATTEMPTS.get(key,[]) if now-t < 300]
-            if len(recent) >= 8:
-                raise PermissionError('Too many attempts. Try again in five minutes.')
-            # Count even failed attempts; successful verification clears the counter.
-            recent.append(now)
-            PROFILE_ATTEMPTS[key] = recent
-        if not verify_password(password,record):
-            raise PermissionError('Incorrect profile password')
-        with PROFILE_ATTEMPTS_LOCK:
-            PROFILE_ATTEMPTS.pop(key,None)
     return sorted(target)
 
 
@@ -859,10 +876,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/admin/group/save':
                 group_id = int(value('group_id')) if value('group_id') else None
                 group_id = save_group(value('name'), values.get('list_name', []), group_id,
-                                      require_password=value('require_password')=='1',
-                                      new_password=value('group_password'),
-                                      icon=value('icon','🌐'))
+                                      require_password=False, icon=value('icon','🌐'))
                 audit(actor, str(group_id), 'save_group', {'group_name':value('name')})
+            elif path == '/admin/user/save':
+                principal = value('principal').strip()
+                if not principal:
+                    principal = user_principal(value('username'), value('service','ppp'))
+                group_ids = sorted({int(v) for v in values.get('group_id',[])})
+                allowed = save_user_groups(principal, group_ids)
+                audit(actor,principal,'save_user_groups',{'group_ids':group_ids,'allowed_options':allowed})
+            elif path == '/admin/user/delete':
+                principal = value('principal').strip()
+                delete_user_groups(principal)
+                audit(actor,principal,'delete_user_groups',{})
             elif path == '/admin/group/default':
                 group_id = int(value('group_id'))
                 set_default_group(group_id)
