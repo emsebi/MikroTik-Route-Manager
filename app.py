@@ -665,7 +665,49 @@ def render(body, title='انتخاب مسیر', message=''):
     .active-path{{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}}
     .active-item{{padding:7px 12px;border-radius:10px;background:#e5f7ed;color:#196a41;font-size:12px;font-weight:700}}
     .empty-state{{padding:10px 0 6px;color:#79879b;font-size:14px}}
+    /* Compact user selector: name/icon first, no RouterOS metadata clutter. */
+    .user-summary{{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:16px 20px;border-radius:17px}}
+    .user-summary h1{{font-size:19px;line-height:1.4;margin:0 0 5px}}
+    .user-summary .eyebrow{{margin:0 0 3px;font-size:11px}}
+    .user-meta{{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;color:#718098;font-size:12px}}
+    .user-meta strong{{color:#17243d;font-size:13px}}
+    .user-meta code{{color:#6b7994;font-family:ui-monospace,Consolas,monospace;font-size:12px}}
+    .active-summary{{background:#e8f7ef;border:1px solid #c8ebd7;color:#1c7a4b;border-radius:11px;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}}
+    .active-summary strong{{font-size:13px;max-width:150px;overflow:hidden;text-overflow:ellipsis}}
+    .selector-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:20px 2px 11px}}
+    .selector-head h2{{font-size:16px;margin:0;line-height:1.5}}
+    .selector-head p{{font-size:12px;color:#8a97a9;margin:0}}
+    .profile-grid{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}}
+    .profile-form{{margin:0;min-width:0}}
+    .profile-tile{{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:100%;height:107px;min-width:0;padding:12px 9px;border:1px solid #dfe7f1;border-radius:15px;background:#fff;color:#263850;text-align:center;font:inherit;box-shadow:0 4px 14px #29426509;transition:background .16s,border-color .16s,transform .16s,box-shadow .16s}}
+    button.profile-tile{{cursor:pointer}}
+    button.profile-tile:hover{{border-color:#8eb1ef;background:#f5f8ff;transform:translateY(-1px);box-shadow:0 6px 18px #245bd218}}
+    button.profile-tile:focus-visible{{outline:3px solid #83b2ff;outline-offset:2px}}
+    .profile-tile .tile-icon{{display:grid;place-items:center;width:39px;height:39px;border-radius:12px;background:#f0f5ff;font-size:23px;line-height:1;flex-shrink:0}}
+    .profile-tile .tile-name{{font-size:13px;font-weight:700;line-height:1.45;overflow-wrap:anywhere;max-height:39px;overflow:hidden}}
+    .profile-tile.is-active{{border:2px solid #39a26e;background:#f0fcf5;box-shadow:0 3px 14px #20955e12;padding:11px 8px}}
+    .profile-tile.is-active .tile-icon{{background:#d8f4e3}}
+    .tile-check{{position:absolute;top:6px;left:7px;background:#d8f4e3;color:#16834e;border-radius:20px;padding:1px 7px;font-size:10px;font-weight:700}}
+    .profile-empty{{text-align:center;border:1px dashed #dce5f2;border-radius:13px;padding:22px;color:#8190a5;font-size:13px;background:#fff}}
     .footer-note{{font-size:11px;text-align:center;color:#9ba6b7;margin-top:27px}}
+    @media(max-width:640px){{
+      main{{padding:13px 12px 27px}}
+      .topbar{{margin-bottom:16px;gap:8px}}
+      .brand{{font-size:12px}}.logo{{width:32px;height:32px;border-radius:10px}}
+      .admin-link{{font-size:11px;padding:6px 9px}}
+      .user-summary{{padding:14px;align-items:flex-start;flex-direction:column;gap:10px}}
+      .user-summary h1{{font-size:18px}}
+      .active-summary{{max-width:100%;font-size:11px;padding:6px 10px}}
+      .selector-head{{margin-top:17px}}
+      .selector-head h2{{font-size:15px}}
+      .selector-head p{{font-size:11px}}
+      .profile-grid{{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}}
+      .profile-tile{{height:96px;border-radius:13px;padding:10px 7px;gap:7px}}
+      .profile-tile .tile-icon{{width:35px;height:35px;font-size:21px;border-radius:11px}}
+      .profile-tile .tile-name{{font-size:12px}}
+    }}
+    @media(max-width:410px){{.profile-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}.selector-head p{{display:none}}}}
+
     .permission-checks{{display:flex;gap:10px;flex-wrap:wrap;margin:11px 0 17px}}.permission-option{{display:inline-flex;align-items:center;padding:9px 13px;background:#f5f8fe;border:1px solid #dfebfc;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px}}.permission-record{{border-top:1px solid #e4eaf4;padding:13px 0}}.permission-record summary{{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}.permission-record form{{margin:12px 0 0}}
     .profile-editor{{margin:8px 0 0}}.profile-lists{{display:grid;gap:9px;margin:11px 0}}.profile-list-row{{display:flex;align-items:center;gap:9px}}.profile-list-row input{{flex:1;min-width:0}}.profile-list-row button{{background:#edf2fc!important;color:#6a7c97!important;padding:8px 12px!important}}.subtle-form{{display:inline-block;margin:8px 0}}details.card>summary{{cursor:pointer;font-weight:700;font-size:15px}}details.card[open]>summary{{margin-bottom:13px}}.profile-label{{font-size:13px;font-weight:700}}.profile-actions{{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:12px}}.profile-actions button.secondary{{background:#edf2fc;color:#2554a6}}.profile-actions .danger-btn{{background:#fff1f1!important;color:#b13333!important}}
     label{{display:block;padding:6px 0}}
@@ -1079,54 +1121,48 @@ a:hover{text-decoration:underline}
             g for g in groups if {o['id'] for o in g['options']} == selected_set
         ]
         active = active_groups[0] if active_groups else None
-        active_html = ('<span class="active-item">' + escape(active['icon']) + ' '
-                       + escape(active['name']) + '</span>') if active else (
-                       '<span class="empty-state">پروفایل انتخابی هنوز مشخص نیست.</span>')
-        hero = ('<section class="card hero"><p class="eyebrow">مدیریت مسیر اینترنت</p>'
-                '<div class="row"><h1>انتخاب پروفایل</h1><span class="pill live">● VPN متصل</span></div>'
-                '<p class="muted">نام کاربر: <strong>' + escape(own[0]['name']) + '</strong></p>'
-                '<p class="muted">نوع اتصال: ' + escape(own[0]['kind'])
-                + ' · آدرس IP: <code>' + escape(ip) + '</code></p>'
-                '<p class="eyebrow" style="margin-top:20px">پروفایل فعلی شما</p>'
-                '<div class="active-path">' + active_html + '</div></section>')
+        active_html = (escape(active['icon']) + ' <strong>' + escape(active['name']) + '</strong>'
+                       if active else 'پروفایل نامشخص')
+        hero = (
+            '<section class="card user-summary" aria-label="وضعیت اتصال شما">'
+            '<div><p class="eyebrow">مسیر اینترنت</p><h1>انتخاب مسیر</h1>'
+            '<div class="user-meta"><span>کاربر: <strong>' + escape(own[0]['name']) + '</strong></span>'
+            '<span>' + escape(own[0]['kind']) + '</span>'
+            '<span>IP <code>' + escape(ip) + '</code></span></div></div>'
+            '<div class="active-summary"><span>✓ فعال:</span>' + active_html + '</div></section>')
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        updated = query.get('updated',[])
-        error = query.get('error',[])
-        message = '<div class="success-notice" role="status">✓ پروفایل با موفقیت تغییر کرد.</div>' if updated == ['1'] else ''
-        if error == ['bad-password']:
-            message = '<div class="warning-notice" role="alert">رمز پروفایل صحیح نیست؛ مسیر قبلی حفظ شد.</div>'
-        elif error == ['rate-limit']:
-            message = '<div class="warning-notice" role="alert">تلاش‌های ناموفق زیاد بوده است. پنج دقیقه بعد دوباره امتحان کنید.</div>'
-        helper = '<p class="muted">یک پروفایل را انتخاب کنید. با تغییر پروفایل، عضویت‌های قبلی که پنل مدیریت می‌کند جایگزین می‌شوند.</p>'
+        message = ('<div class="success-notice" role="status">✓ پروفایل تغییر کرد.</div>'
+                   if query.get('updated') == ['1'] else '')
         sections = []
         for group in groups:
             ids = {o['id'] for o in group['options']}
             is_active = ids == selected_set
-            policy_allowed = bool(policy['can_change'] and ids.issubset(set(policy['allowed'])))
-            label = 'فعال ✓' if is_active else 'انتخاب'
-            classes = 'route-choice' + (' selected' if is_active else '')
-            group_title = ('<span><span class="name"><span class="profile-icon">'
-                           + escape(group['icon']) + '</span> ' + escape(group['name'])
-                           + '</span><span class="list-name">'
-                           + '، '.join(escape(o['list_name']) for o in group['options'])
-                           + '</span></span>')
-            if is_active or not policy_allowed:
-                control = ('<div class="' + classes + '" aria-disabled="true">' + group_title
-                           + '<span class="route-state">'
-                           + ('فعال ✓' if is_active else 'بدون مجوز') + '</span></div>')
+            policy_allowed = bool(policy['can_change'] and ids.issubset(allowed_set))
+            icon = '<span class="tile-icon" aria-hidden="true">' + escape(group['icon']) + '</span>'
+            title = '<span class="tile-name">' + escape(group['name']) + '</span>'
+            if is_active:
+                tile = ('<div class="profile-tile is-active" aria-current="true">'
+                        '<span class="tile-check">✓ فعال</span>' + icon + title + '</div>')
+            elif policy_allowed:
+                tile = ('<form class="profile-form" action="/select-profile" method="post">'
+                        + self.csrf_field()
+                        + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                        + '<button type="submit" class="profile-tile" aria-label="انتخاب پروفایل '
+                        + escape(group['name']) + '">' + icon + title + '</button></form>')
             else:
-                control = ('<form class="route-form" action="/select-profile" method="post">'
-                           + self.csrf_field()
-                           + f'<input type="hidden" name="group_id" value="{group["id"]}">'
-                           + '<button type="submit" class="' + classes + '">'
-                           + group_title + '<span class="route-state">انتخاب</span></button></form>')
-            sections.append(control)
-        profile_html = ('<section class="route-group"><h2>پروفایل‌های موجود</h2>'
-                        '<div class="route-grid">' + ''.join(sections) + '</div></section>'
-                        if sections else '<section class="card"><p>هنوز پروفایلی تعریف نشده است.</p></section>')
+                tile = ('<div class="profile-tile" aria-disabled="true">'
+                        + icon + title + '</div>')
+            sections.append(tile)
+        if sections:
+            profile_html = ('<section aria-label="پروفایل‌ها">'
+                            '<div class="selector-head"><h2>پروفایل‌های شما</h2>'
+                            '<p>برای تغییر، یک گزینه را لمس کنید</p></div>'
+                            '<div class="profile-grid">' + ''.join(sections) + '</div></section>')
+        else:
+            profile_html = '<div class="profile-empty">پروفایل مجازی برای انتخاب ثبت نشده است.</div>'
         warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
         warning_html = '<div class="warning-notice">تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.</div>' if warnings else ''
-        self.send_html(render(hero + message + helper + profile_html + warning_html))
+        self.send_html(render(hero + message + profile_html + warning_html))
 
 
     def admin_page(self):
