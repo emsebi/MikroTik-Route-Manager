@@ -200,7 +200,7 @@ class TestRouteManager(unittest.TestCase):
 
     def test_permissions_are_username_based_and_group_edit_updates_access(self):
         germany=app.save_group('Germany',['DE1','DE2'])
-        iran=app.save_group('Iran',['IR1'])
+        iran=app.save_group('Iran Route',['IR1'])
         principal=app.user_principal('EMS1')
         self.assertEqual(principal,'ppp:EMS1')
         self.assertEqual(app.user_principal('Guest','hotspot'),'hotspot:Guest')
