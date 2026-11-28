@@ -795,6 +795,7 @@ def parse_lists(value):
 def cli(argv):
     parser = argparse.ArgumentParser(description='MikroTik Route Manager, web + single-container CLI')
     sub = parser.add_subparsers(dest='command',required=True)
+    setup = sub.add_parser('setup', help='One-time setup: admin password and RouterOS connection')
     cfg = sub.add_parser('configure',help='Set router connection, securely prompt for password')
     cfg.add_argument('--host')
     cfg.add_argument('--port',type=int)
@@ -823,7 +824,49 @@ def cli(argv):
     sub.add_parser('check',help='Check RouterOS REST connectivity')
     args = parser.parse_args(argv)
     init_db()
-    if args.command=='configure':
+    if args.command=='setup':
+        # One safe terminal command, no passwords in shell history or logs.
+        with db() as cx:
+            current_admin = cx.execute('SELECT username FROM admins ORDER BY username LIMIT 1').fetchone()
+        admin_name = current_admin['username'] if current_admin else 'admin'
+        print('MikroTik Route Manager setup')
+        print('Administrator:', admin_name)
+        admin_password = getpass.getpass('New admin password (12+ characters): ')
+        if len(admin_password) < 12:
+            parser.error('admin password must have at least 12 characters')
+        confirmed = getpass.getpass('Confirm admin password: ')
+        if not hmac.compare_digest(admin_password, confirmed):
+            parser.error('admin passwords did not match')
+        host = input('MikroTik IP/host [' + setting('router_host','192.168.88.1') + ']: ').strip() or setting('router_host','192.168.88.1')
+        if not re.fullmatch(r'[a-zA-Z0-9.:-]{1,253}',host):
+            parser.error('invalid MikroTik IP/host')
+        port_text = input('HTTPS REST port [' + setting('router_port','443') + ']: ').strip() or setting('router_port','443')
+        if not port_text.isdecimal() or not 1 <= int(port_text) <= 65535:
+            parser.error('invalid REST port')
+        prev_user = setting('router_user')
+        router_user = input('RouterOS API username [' + (prev_user or 'optional') + ']: ').strip() or prev_user
+        if router_user and (len(router_user)>100 or any(ch.isspace() for ch in router_user)):
+            parser.error('invalid RouterOS username')
+        router_password = getpass.getpass('RouterOS API password (Enter = keep/skip): ')
+        verify_default = setting('router_verify_tls','true').lower() in ('true','yes','1')
+        tls_prompt = 'Y/n' if verify_default else 'y/N'
+        verify_input = input('Verify RouterOS TLS certificate [' + tls_prompt + ']: ').strip().lower()
+        if verify_input not in ('','y','yes','n','no'):
+            parser.error('answer Y or N for TLS verification')
+        verify_tls = verify_default if not verify_input else verify_input in ('y','yes')
+        with db() as cx:
+            cx.execute('INSERT INTO admins(username,password_hash) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash',
+                       (admin_name,password_hash(admin_password)))
+            values = {'router_host':host,'router_port':str(int(port_text)),
+                      'router_user':router_user,'router_verify_tls':'true' if verify_tls else 'false'}
+            if router_password:
+                values['router_pass'] = router_password
+            for key,val in values.items():
+                cx.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,val))
+        print('Setup saved. Sign in at http://SERVER-IP:8088/login with user '+admin_name)
+        if not router_user or not (router_password or setting('router_pass')):
+            print('RouterOS sync stays paused until REST API credentials are provided.')
+    elif args.command=='configure':
         settings = {}
         if args.host:
             if not re.fullmatch(r'[a-zA-Z0-9.:-]{1,253}',args.host):
