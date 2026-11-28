@@ -283,7 +283,7 @@ def _remove_owned_address_list_records(removed_list_names):
     deleted = 0
     for entry in entries:
         if (entry.get('list') in names
-                and str(entry.get('comment','')).startswith('RouteMgr:')
+                and str(entry.get('comment','')).startswith(('EMSebi:', 'RouteMgr:'))
                 and not bool_ros(entry.get('dynamic','false'))):
             router_request('DELETE', 'ip/firewall/address-list/' + entry['.id'])
             deleted += 1
@@ -502,25 +502,32 @@ def reconcile_session(sess, selected):
     opts = all_options()
     chosen = {o['list_name'] for o in opts if o['id'] in selected}
     managed_names = {o['list_name'] for o in opts}
-    marker = 'RouteMgr:' + principal
+    marker = 'EMSebi:' + principal
+    # Legacy RouteMgr comments remain recognized until their records naturally expire;
+    # do not rewrite or duplicate existing RouterOS membership on upgrade.
+    own_markers = {marker, 'RouteMgr:' + principal}
     with ROUTER_LOCK:
         entries = router_request('GET', 'ip/firewall/address-list') or []
-        matching = [e for e in entries if normalize_address(e.get('address','')) == ip and (e.get('list') in managed_names or e.get('comment') == marker)]
+        matching = [e for e in entries if normalize_address(e.get('address','')) == ip
+                    and (e.get('list') in managed_names or e.get('comment') in own_markers)]
         removed, added, conflicts = [], [], []
         for entry in matching:
-            if entry.get('comment') == marker and entry['list'] not in chosen and not bool_ros(entry.get('dynamic','false')):
+            if (entry.get('comment') in own_markers and entry['list'] not in chosen
+                    and not bool_ros(entry.get('dynamic','false'))):
                 router_request('DELETE', 'ip/firewall/address-list/'+entry['.id'])
                 removed.append(entry['list'])
         for name in chosen:
-            present = [e for e in matching if e['list'] == name and not (e.get('comment') == marker and name in removed)]
+            present = [e for e in matching if e['list'] == name
+                       and not (e.get('comment') in own_markers and name in removed)]
             if not present:
-                router_request('PUT', 'ip/firewall/address-list', {'list':name,'address':ip,'comment':marker})
+                router_request('PUT', 'ip/firewall/address-list',
+                               {'list':name,'address':ip,'comment':marker})
                 added.append(name)
-            elif any(e.get('comment') != marker for e in present):
+            elif any(e.get('comment') not in own_markers for e in present):
                 conflicts.append(name)
         # Overlapping entries from PPP or manual config will not be silently deleted.
         for entry in matching:
-            if entry['list'] not in chosen and entry.get('comment') != marker:
+            if entry['list'] not in chosen and entry.get('comment') not in own_markers:
                 conflicts.append(entry['list'])
     return {'added':added,'removed':removed,'unmanaged_overlap':sorted(set(conflicts))}
 
@@ -548,8 +555,10 @@ def reconcile_all():
         for e in records:
             comment = e.get('comment','')
             ip = normalize_address(e.get('address',''))
-            if (comment.startswith('RouteMgr:')
-                    and (comment[len('RouteMgr:'):], ip) not in current
+            owner = next((prefix for prefix in ('EMSebi:', 'RouteMgr:')
+                          if comment.startswith(prefix)), None)
+            if (owner is not None
+                    and (comment[len(owner):], ip) not in current
                     and not bool_ros(e.get('dynamic','false'))):
                 router_request('DELETE','ip/firewall/address-list/'+e['.id'])
     for principal in sorted({s['principal'] for s in sessions}):
