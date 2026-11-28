@@ -3,6 +3,8 @@
 **Author:** Ebrahim Mamani (EMSebi)  
 **GitHub:** https://github.com/emsebi/MikroTik-Route-Manager
 
+**معماری سه حالت مستقل:** [MODULAR-ARCHITECTURE-FA.md](MODULAR-ARCHITECTURE-FA.md) — حالت مدیریت مسیر، حالت Tunnel-only و حالت Full. کنترل IP مجاز پنل برعهده فایروال میکروتیک است و به احراز هویت برنامه اضافه نمی‌شود.
+
 ## هدف
 یک پنل پیشرفته برای مدیر و یک صفحه سریع برای کاربر عادی: انتخاب پروفایل اینترنت بدون قطع اتصال VPN/HotSpot، با مدیریت Address Listهای RouterOS و امکان توسعه به DHCP و تونل‌های VLESS/VMess.
 
