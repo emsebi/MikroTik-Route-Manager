@@ -75,9 +75,8 @@ for(const part of [
   'www-ssl',
   '/certificate sign'
 ]) if(!output.value.includes(part))throw new Error('Missing '+part);
-if(!output.value.includes('secret\\    unittest.main()
-))throw new Error('dollar not escaped');
-if(!output.value.includes('\\"test'))throw new Error('quote not escaped');
+if(!output.value.includes('secret'+String.fromCharCode(92,36)))throw new Error('dollar not escaped');
+if(!output.value.includes(String.fromCharCode(92,34)+'test'))throw new Error('quote not escaped');
 """, encoding='utf-8')
             result = subprocess.run(
                 ['node', str(runner), str(script_path)],
