@@ -794,7 +794,10 @@ document.addEventListener('click', function(event) {
       }).catch(()=>{
         if(status)status.textContent='متن انتخاب شد؛ Ctrl+C را بزنید.';
       });
-    } else if(status)status.textContent='متن انتخاب شد؛ Ctrl+C را بزنید.';
+    } else {
+      const copied = document.execCommand && document.execCommand('copy');
+      if(status)status.textContent = copied ? 'اسکریپت کپی شد.' : 'متن انتخاب شد؛ Ctrl+C را بزنید.';
+    }
     return;
   }
   const add = event.target.closest('[data-add-list]');
