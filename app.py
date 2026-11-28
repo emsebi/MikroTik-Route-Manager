@@ -708,12 +708,13 @@ def render(body, title='انتخاب مسیر', message=''):
     }}
     @media(max-width:410px){{.profile-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}.selector-head p{{display:none}}}}
 
+    .online-list{{padding:0 20px}}.online-user{{display:flex;gap:12px;align-items:center;justify-content:space-between;border-bottom:1px solid #edf1f7;padding:12px 0;flex-wrap:wrap}}.online-user:last-child{{border-bottom:0}}.online-user strong{{font-size:13px}}.online-user .meta{{font-size:12px;color:#8290a5;direction:ltr}}.online-user .chosen{{font-size:12px;color:#317557}}.online-user .permitted{{font-size:11px;color:#8d99a9}}
     .permission-checks{{display:flex;gap:10px;flex-wrap:wrap;margin:11px 0 17px}}.permission-option{{display:inline-flex;align-items:center;padding:9px 13px;background:#f5f8fe;border:1px solid #dfebfc;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px}}.permission-record{{border-top:1px solid #e4eaf4;padding:13px 0}}.permission-record summary{{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}.permission-record form{{margin:12px 0 0}}
     .profile-editor{{margin:8px 0 0}}.profile-lists{{display:grid;gap:9px;margin:11px 0}}.profile-list-row{{display:flex;align-items:center;gap:9px}}.profile-list-row input{{flex:1;min-width:0}}.profile-list-row button{{background:#edf2fc!important;color:#6a7c97!important;padding:8px 12px!important}}.subtle-form{{display:inline-block;margin:8px 0}}details.card>summary{{cursor:pointer;font-weight:700;font-size:15px}}details.card[open]>summary{{margin-bottom:13px}}.profile-label{{font-size:13px;font-weight:700}}.profile-actions{{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:12px}}.profile-actions button.secondary{{background:#edf2fc;color:#2554a6}}.profile-actions .danger-btn{{background:#fff1f1!important;color:#b13333!important}}
     label{{display:block;padding:6px 0}}
     input[type=text],input[type=password],input[type=number],select{{box-sizing:border-box;padding:10px;border:1px solid #bcc7d4;border-radius:8px;width:100%;font-size:14px}}
     input[type=checkbox]{{margin:0 0 0 7px;width:17px;height:17px;vertical-align:middle}}
-    button:not(.route-choice){{border:0;border-radius:9px;padding:11px 19px;background:#2457ca;color:#fff;cursor:pointer;font-weight:bold}}
+    button:not(.route-choice):not(.profile-tile){{border:0;border-radius:9px;padding:11px 19px;background:#2457ca;color:#fff;cursor:pointer;font-weight:bold}}
     button.secondary{{background:#e9effb;color:#1e3c7c}}
     table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{text-align:right;padding:9px;border-bottom:1px solid #edf0f4}}
     a{{color:#2457ca;text-decoration:none}}form.inline{{display:inline}}.danger{{color:#9f1239}}code{{direction:ltr;unicode-bidi:embed}}
@@ -1269,7 +1270,7 @@ a:hover{text-decoration:underline}
         <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
         <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
         <button>ذخیره اتصال</button></form></details>'''
-        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len(sessions)})</h2><span class="muted">از نشست‌های فعال میکروتیک خوانده می‌شوند</span></div></section>'
+        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
         user_sessions = {}
         for sess in sessions:
             user_sessions.setdefault(sess['principal'],[]).append(sess)
@@ -1285,10 +1286,13 @@ a:hover{text-decoration:underline}
             granted = get_policy(principal)
             grants = [g['name'] for g in active_groups
                       if granted['can_change'] and {o['id'] for o in g['options']}.issubset(set(granted['allowed']))]
-            body += (f'<section class="card"><div class="row"><strong>{escape(user)}</strong>'
-                     + f'<span class="pill">{len(connections)} اتصال · {ips}</span></div>'
-                     + f'<p class="muted">پروفایل فعال: {escape(name)} · گروه‌های مجاز: '
-                     + escape('، '.join(grants) or 'تعریف نشده') + '</p></section>')
+            body += ('<div class="online-user"><div><strong>' + escape(user)
+                     + '</strong><div class="permitted">گروه‌های مجاز: '
+                     + escape('، '.join(grants) or 'تعریف نشده') + '</div></div>'
+                     + '<div><div class="meta">' + escape(str(len(connections))) + ' اتصال · '
+                     + ips + '</div><div class="chosen">مسیر فعلی: ' + escape(name)
+                     + '</div></div></div>')
+        body += '</div></section>'
         body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'
         body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
         for r in auditrows:
