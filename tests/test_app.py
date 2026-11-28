@@ -89,7 +89,7 @@ class TestRouteManager(unittest.TestCase):
         self.assertTrue(any(e.get('.id')=='*z' for e in self.fake.entries))
     def test_default_is_automatically_added_without_user_selection(self):
         app.reconcile_all()
-        self.assertTrue(all(any(e['list']=='RM-DEFAULT' and e['address']==s['address']
+        self.assertTrue(all(any(e['list']=='EMS-DEFAULT' and e['address']==s['address']
                                 for e in self.fake.entries) for s in self.fake.sessions))
         self.assertFalse(app.get_policy('ppp:EMS1')['can_change'])
 
@@ -99,7 +99,7 @@ class TestRouteManager(unittest.TestCase):
         s=app.active_sessions()
         vpn2=next(x['id'] for x in self.opts if x['list_name']=='vpn-2')
         app.set_selection('admin','ppp:EMS1',[vpn2],s,privileged=True)
-        self.assertFalse(any(e['address']=='10.8.0.10' and e['list']=='RM-DEFAULT'
+        self.assertFalse(any(e['address']=='10.8.0.10' and e['list']=='EMS-DEFAULT'
                              for e in self.fake.entries))
 
     def test_stale_owned_record_in_removed_list_is_purged(self):
@@ -109,6 +109,29 @@ class TestRouteManager(unittest.TestCase):
                                   'comment':'RouteMgr:ppp:EMS1'})
         app.reconcile_session(app.active_sessions()[0], app.selection_for('ppp:EMS1'))
         self.assertFalse(any(e['.id']=='*legacy' for e in self.fake.entries))
+
+    def test_existing_legacy_routeros_comments_do_not_duplicate_or_disappear(self):
+        # Existing RouteMgr membership remains valid after an EMSebi-branded upgrade.
+        principal = 'ppp:EMS1'
+        opt = next(o for o in app.all_options() if o['list_name'] == 'EMS-DEFAULT')
+        self.fake.entries.append({
+            '.id':'*old','list':'EMS-DEFAULT','address':'10.8.0.10',
+            'dynamic':'false','comment':'RouteMgr:'+principal})
+        result=app.reconcile_session(app.active_sessions()[0], [opt['id']])
+        self.assertEqual(result['added'], [])
+        self.assertFalse(result['unmanaged_overlap'])
+        self.assertTrue(any(e.get('.id')=='*old' for e in self.fake.entries))
+        # A legitimate change does remove this old owned record.
+        app.reconcile_session(app.active_sessions()[0], [])
+        self.assertFalse(any(e.get('.id')=='*old' for e in self.fake.entries))
+
+    def test_existing_database_preserves_original_default_list_name(self):
+        with app.db() as cx:
+            cx.execute("UPDATE options SET list_name='RM-DEFAULT' WHERE list_name='EMS-DEFAULT'")
+        app.init_db()
+        self.assertTrue(any(o['list_name']=='RM-DEFAULT' and o['is_default']
+                            for o in app.all_options()))
+        self.assertFalse(any(o['list_name']=='EMS-DEFAULT' for o in app.all_options()))
 
     def test_settings_are_saved_and_secrets_generated(self):
         app.save_settings(router_host='172.30.0.1',router_user='route-api',router_pass='secret')
@@ -143,20 +166,20 @@ class TestRouteManager(unittest.TestCase):
         self.assertFalse(any(x['id']==gid for x in app.all_groups()))
         self.assertEqual(app.selection_for(new_sess),[])
         self.assertTrue(any(x['is_default'] for x in app.all_groups()))
-        self.assertTrue(any(x['list_name']=='RM-DEFAULT' for x in app.all_options()))
+        self.assertTrue(any(x['list_name']=='EMS-DEFAULT' for x in app.all_options()))
 
     def test_profile_retires_only_owned_router_address_list(self):
         gid=app.save_group('Temporary VPN',['TEMP_ROUTE'])
         opt=next(o for o in app.all_options() if o['list_name']=='TEMP_ROUTE')
         app.set_selection('admin','ppp:EMS1',[opt['id']],app.active_sessions(),privileged=True)
         self.assertTrue(any(e['list']=='TEMP_ROUTE' and
-                            e.get('comment')=='RouteMgr:ppp:EMS1' for e in self.fake.entries))
+                            e.get('comment')=='EMSebi:ppp:EMS1' for e in self.fake.entries))
         # A manually owned entry in the same list must not be removed.
         self.fake.entries.append({'.id':'*manual','list':'TEMP_ROUTE','address':'10.8.0.12',
                                   'dynamic':'false','comment':'manually added'})
         app.save_group('Temporary VPN',['OTHER_ROUTE'],gid)
         self.assertFalse(any(e['list']=='TEMP_ROUTE' and
-                             e.get('comment','').startswith('RouteMgr:') for e in self.fake.entries))
+                             e.get('comment','').startswith('EMSebi:') for e in self.fake.entries))
         self.assertTrue(any(e.get('.id')=='*manual' for e in self.fake.entries))
 
     def test_group_rename_without_router_connection(self):
@@ -192,7 +215,7 @@ class TestRouteManager(unittest.TestCase):
                 {'GER1','GER2'})
         self.assertEqual(
             {e['list'] for e in self.fake.entries if e['address']=='10.8.0.11'},
-            {'RM-DEFAULT','vpn-1','iran-1'})
+            {'EMS-DEFAULT','vpn-1','iran-1'})
         self.assertEqual(
             {o['list_name'] for o in app.all_options()
              if o['id'] in app.selection_for('ppp:EMS1')},
