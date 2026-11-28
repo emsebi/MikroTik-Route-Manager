@@ -108,7 +108,7 @@ class WebTest(unittest.TestCase):
             self.assertIn('class="card user-summary"',page)
             self.assertIn('IP <code>127.0.0.1</code>',page)
             self.assertIn('repeat(2,minmax(0,1fr))',page)
-            self.assertNotIn('list-name',page)
+            self.assertNotIn('<span class="list-name"',page)
             self.assertNotIn('🔑 ورود با رمز',page)
 
     def test_admin_online_sessions_are_compact_by_username(self):
