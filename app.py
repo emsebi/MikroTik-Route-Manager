@@ -749,6 +749,931 @@ document.addEventListener('click', function(event) {
     }
     return;
   }
+  const generateRouter = event.target.closest('[data-generate-router-script]');
+  if (generateRouter) {
+    const form = document.getElementById('router-api-script');
+    const output = document.getElementById('router-script-output');
+    const status = document.getElementById('router-script-status');
+    if (!form || !output || !status) return;
+    const val = (key) => form.querySelector('[name="' + key + '"]').value.trim();
+    const group = val('api_group'), user = val('api_user');
+    const password = form.querySelector('[name="api_password"]').value;
+    const source = val('api_source');
+    const nameRE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/;
+    const [host,mask] = source.split('/');
+    const octets = (host || '').split('.');
+    const validSource = octets.length === 4 && octets.every(x =>
+      /^\d{1,3}$/.test(x) && Number(x) <= 255) &&
+      /^\d{1,2}$/.test(mask || '') && Number(mask) <= 32;
+    if (!nameRE.test(group) || !nameRE.test(user) || !password || !validSource ||
+        /[\r\n]/.test(password)) {
+      output.value = '';
+      status.textContent = 'نام گروه، نام کاربر، رمز یا IP مجاز نامعتبر است.';
+      return;
+    }
+    const quote = (value) => '"' + value.replace(/\\/g,'\\\\')
+       .replace(/"/g,'\\"').replace(/\$/g,'\\
+  if (add) {
+    const form = add.closest('form');
+    const container = form && form.querySelector('.profile-lists');
+    if (!container || container.querySelectorAll('.profile-list-row').length >= 30) return;
+    const row = document.createElement('div');
+    row.className = 'profile-list-row';
+    row.innerHTML = '<input name="list_name" list="router-lists" aria-label="Address List" placeholder="Address List" required>'
+      + '<button type="button" class="secondary" data-remove-list aria-label="حذف این لیست">×</button>';
+    container.appendChild(row);
+    row.querySelector('input').focus();
+    return;
+  }
+  const remove = event.target.closest('[data-remove-list]');
+  if (remove) {
+    const row = remove.closest('.profile-list-row');
+    const container = row && row.closest('.profile-lists');
+    if (!row || !container) return;
+    if (container.querySelectorAll('.profile-list-row').length > 1) row.remove();
+    else row.querySelector('input').value = '';
+    return;
+  }
+  const del = event.target.closest('[data-delete-group]');
+  if (del && !window.confirm('این پروفایل و لیست‌های آن حذف شوند؟')) {
+    event.preventDefault();
+  }
+  const delUser = event.target.closest('[data-delete-user]');
+  if (delUser && !window.confirm('دسترسی ثبت‌شده این کاربر حذف شود؟')) {
+    event.preventDefault();
+  }
+});
+"""
+
+def checkboxes(opts, selected, allowed=None):
+    allowed_set = set(allowed) if allowed is not None else None
+    grouped = {}
+    for o in opts:
+        if allowed_set is None or o['id'] in allowed_set:
+            grouped.setdefault(o['group_name'], []).append(o)
+    if not grouped:
+        return '<p class="muted">هیچ گزینه قابل انتخابی برای این کاربر وجود ندارد.</p>'
+    blocks = []
+    for name, items in grouped.items():
+        lines = ''.join(f'<label><input type="checkbox" name="option" value="{o["id"]}" {"checked" if o["id"] in selected else ""}> {escape(o["name"])} <span class="muted">({escape(o["list_name"])})</span></label>' for o in items)
+        blocks.append(f'<section class="card"><h2>{escape(name)}</h2>{lines}</section>')
+    return '<div class="grid">' + ''.join(blocks) + '</div>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'RouteManager/0.2'
+    def log_message(self, format, *args):
+        # No logging of session cookies, credentials or form content.
+        print('%s %s' % (self.address_string(), format % args), flush=True)
+
+    def send_html(self, body, status=200, cookies=None):
+        data = body.encode()
+        self.send_response(status)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        if cookies:
+            self.send_header('Set-Cookie',cookies)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_hotspot_widget(self, body, visible=False, status=200):
+        # Frameable ONLY in trusted HotSpot origin(s); ordinary pages remain DENY.
+        notification = ('<script>window.parent.postMessage({type:"mrm-hotspot-widget",'
+                        'visible:' + ('true' if visible else 'false')
+                        + ',height:document.documentElement.scrollHeight},"*");</script>')
+        page = ('''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#203958;font:14px/1.8 Tahoma,Arial,sans-serif}
+.heading{font-size:15px;font-weight:700;margin:0 0 13px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.profile{display:flex;align-items:center;gap:10px;min-height:76px;padding:12px;width:100%;border:1px solid #e1e7ef;border-radius:18px;background:#fff;color:#203958;font:inherit;text-align:right;cursor:pointer;box-shadow:0 5px 20px #20395806}
+.profile:hover{border-color:#9aafc9}.profile.active{border:2px solid #38a36e;background:#ecf9f2;padding:11px;cursor:default}
+.icon{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:13px;background:#eaf0f7;font-size:20px}
+.name{font-weight:700;font-size:13px;overflow-wrap:anywhere}.check{font-size:11px;color:#188052;margin-right:auto}
+form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
+@media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.profile{min-height:70px;padding:10px;gap:8px}.profile.active{padding:9px}.icon{flex-basis:36px;height:36px}.name{font-size:12px}}
+@media(max-width:360px){.grid{grid-template-columns:1fr}}
+</style></head><body>''' + body + notification + '</body></html>')
+        data = page.encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','no-referrer')
+        frames = ' '.join(HOTSPOT_FRAME_ORIGINS) if HOTSPOT_FRAME_ORIGINS else "'none'"
+        self.send_header('Content-Security-Policy',
+                         "default-src 'none'; style-src 'unsafe-inline'; "
+                         "script-src 'unsafe-inline'; form-action 'self'; "
+                         "base-uri 'none'; frame-ancestors " + frames)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def hotspot_widget(self):
+        ip = self.client_ip()
+        try:
+            sessions = active_sessions()
+            own = [s for s in sessions if s['ip'] == ip
+                   and s['principal'].startswith('hotspot:')]
+            if len({s['principal'] for s in own}) != 1:
+                return self.send_hotspot_widget('',False)
+            principal = own[0]['principal']
+            policy = get_policy(principal)
+            if not policy['can_change']:
+                return self.send_hotspot_widget('',False)
+            allowed = set(policy['allowed'])
+            groups = [g for g in all_groups() if g['options']
+                      and {o['id'] for o in g['options']}.issubset(allowed)]
+            if not groups:
+                return self.send_hotspot_widget('',False)
+            selected = set(selection_for(principal))
+            cards = []
+            for g in groups:
+                is_active = {o['id'] for o in g['options']} == selected
+                mark = '<span class="check">✓ فعال</span>' if is_active else ''
+                core = ('<span class="icon" aria-hidden="true">' + escape(g['icon'])
+                        + '</span><span class="name">' + escape(g['name']) + '</span>' + mark)
+                if is_active:
+                    cards.append('<div class="profile active" aria-current="true">' + core + '</div>')
+                else:
+                    cards.append('<form action="/hotspot/select" method="post">'
+                                 + self.csrf_field()
+                                 + '<input type="hidden" name="group_id" value="' + str(g['id']) + '">'
+                                 + '<button class="profile" type="submit">' + core + '</button></form>')
+            updated = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('updated')
+            success = '<div class="ok" role="status">✓ مسیر اینترنت تغییر کرد</div>' if updated == ['1'] else ''
+            body = ('<h2 class="heading">انتخاب مسیر اینترنت</h2>' + success
+                    + '<div class="grid">' + ''.join(cards) + '</div>')
+            return self.send_hotspot_widget(body,True)
+        except Exception:
+            # If REST is unavailable, do not break the MikroTik HotSpot status page.
+            return self.send_hotspot_widget('',False)
+
+    def redirect(self, location, cookies=None):
+        self.send_response(303)
+        self.send_header('Location',location)
+        if cookies:
+            self.send_header('Set-Cookie',cookies)
+        self.send_header('Content-Length','0')
+        self.end_headers()
+
+    def admin_name(self):
+        cookie = SimpleCookie()
+        try: cookie.load(self.headers.get('Cookie',''))
+        except Exception: return None
+        raw = cookie.get('rm_admin')
+        if not raw: return None
+        try:
+            data, sig = raw.value.rsplit('.', 1)
+            expected = hmac.new(self.server.cookie_key, data.encode(), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(sig, expected): return None
+            name, stamp = json.loads(base64.urlsafe_b64decode(data+'='*(-len(data)%4)))
+            if time.time()-int(stamp)>SESSION_TTL: return None
+            with db() as cx:
+                exists = cx.execute('SELECT 1 FROM admins WHERE username=?',(name,)).fetchone()
+            return name if exists else None
+        except Exception:
+            return None
+
+    def make_cookie(self, name):
+        data = base64.urlsafe_b64encode(json.dumps([name,int(time.time())]).encode()).decode().rstrip('=')
+        sig = hmac.new(self.server.cookie_key,data.encode(),hashlib.sha256).hexdigest()
+        flags = '; Secure' if COOKIE_SECURE else ''
+        return f'rm_admin={data}.{sig}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}{flags}'
+
+    def client_ip(self):
+        """Use X-Real-IP only from an explicitly trusted, correctly configured proxy.
+        The proxy MUST overwrite—not forward—client-provided X-Real-IP.
+        """
+        peer = self.client_address[0]
+        if peer in TRUSTED_PROXY_IPS:
+            claimed = self.headers.get('X-Real-IP','')
+            if claimed and normalize_address(claimed) == claimed:
+                return claimed
+            return '' # fail closed when a trusted proxy omits original IP
+        return peer
+
+    def csrf_token(self):
+        """Reusable per-session CSRF token for admin and source-IP-bound user forms."""
+        admin = self.admin_name()
+        identity = 'admin:'+admin if admin else 'user:'+self.client_ip()
+        return hmac.new(self.server.csrf_key, identity.encode(), hashlib.sha256).hexdigest()
+
+    def csrf_field(self):
+        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}">'
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            if path == '/assets/admin.js':
+                data = ADMIN_JS.encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type','application/javascript; charset=utf-8')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == '/hotspot/widget':
+                return self.hotspot_widget()
+            if path == '/healthz':
+                return self.send_html('OK')
+            if path == '/login':
+                return self.login_page()
+            if path == '/logout':
+                return self.redirect('/', 'rm_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+            if path.startswith('/admin'):
+                if not self.admin_name(): return self.redirect('/login')
+                return self.admin_page()
+            if path == '/':
+                return self.user_page()
+            self.send_html(render('<p>404</p>'),404)
+        except Exception as exc:
+            self.send_html(render('<section class="card"><h2>خطا در اتصال</h2><p>'+escape(exc)+'</p></section>'),503)
+
+    def read_form(self):
+        length = int(self.headers.get('Content-Length','0'))
+        if length <= 0 or length > 20_000:
+            raise ValueError('Invalid form length')
+        body = self.rfile.read(length).decode('utf-8')
+        return urllib.parse.parse_qs(body, keep_blank_values=True)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            values = self.read_form()
+            value = lambda key, default='': values.get(key,[default])[0]
+            if path == '/login':
+                username, password = value('username'), value('password')
+                with db() as cx:
+                    r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
+                if r and verify_password(password, r['password_hash']):
+                    return self.redirect('/admin', self.make_cookie(username))
+                return self.login_page(error=True)
+            if not hmac.compare_digest(value('csrf'), self.csrf_token()):
+                return self.send_html(render('<p>CSRF token invalid</p>'),403)
+            if path == '/hotspot/select':
+                sessions = active_sessions()
+                ip = self.client_ip()
+                own = [s for s in sessions if s['ip'] == ip
+                       and s['principal'].startswith('hotspot:')]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('No unique active HotSpot identity')
+                principal = own[0]['principal']
+                select_profile('hotspot:'+principal,principal,int(value('group_id')),
+                               '',sessions,ip)
+                return self.redirect('/hotspot/widget?updated=1')
+            if path == '/select-profile':
+                sessions = active_sessions()
+                ip = self.client_ip()
+                own = [s for s in sessions if s['ip'] == ip]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('VPN or HotSpot user could not be identified')
+                principal = own[0]['principal']
+                try:
+                    select_profile('user:'+principal,principal,int(value('group_id')),
+                                   value('profile_password'),sessions,ip)
+                except PermissionError as exc:
+                    if str(exc) == 'Incorrect profile password':
+                        return self.redirect('/?error=bad-password')
+                    if str(exc).startswith('Too many attempts'):
+                        return self.redirect('/?error=rate-limit')
+                    raise
+                return self.redirect('/?updated=1')
+            if path in ('/toggle-group','/toggle','/select'):
+                # Legacy group/multi-list endpoint must not bypass a profile password.
+                return self.send_html(render('<p>این روش انتخاب دیگر فعال نیست.</p>'),403)
+            if not self.admin_name():
+                return self.redirect('/login')
+            actor = self.admin_name()
+            if path == '/admin/group/save':
+                group_id = int(value('group_id')) if value('group_id') else None
+                group_id = save_group(value('name'), values.get('list_name', []), group_id,
+                                      require_password=False, icon=value('icon','🌐'))
+                audit(actor, str(group_id), 'save_group', {'group_name':value('name')})
+            elif path == '/admin/user/save':
+                principal = value('principal').strip()
+                if not principal:
+                    principal = user_principal(value('username'), value('service','ppp'))
+                group_ids = sorted({int(v) for v in values.get('group_id',[])})
+                allowed = save_user_groups(principal, group_ids)
+                audit(actor,principal,'save_user_groups',{'group_ids':group_ids,'allowed_options':allowed})
+            elif path == '/admin/user/delete':
+                principal = value('principal').strip()
+                delete_user_groups(principal)
+                audit(actor,principal,'delete_user_groups',{})
+            elif path == '/admin/group/default':
+                group_id = int(value('group_id'))
+                set_default_group(group_id)
+                audit(actor, str(group_id), 'set_default_group', {})
+            elif path == '/admin/group/delete':
+                group_id = int(value('group_id'))
+                delete_group(group_id)
+                audit(actor, str(group_id), 'delete_group', {})
+            elif path == '/admin/router':
+                host = value('host').strip()
+                port = int(value('port'))
+                if not (host and len(host)<254 and re.fullmatch(r'[a-zA-Z0-9.:-]+',host) and 1<=port<=65535):
+                    raise ValueError('Invalid router host/port')
+                updates = {'router_host':host,'router_port':str(port),
+                           'router_user':value('username').strip(),
+                           'router_verify_tls':'true' if value('verify_tls')=='1' else 'false'}
+                if not updates['router_user']:
+                    raise ValueError('RouterOS API username is required')
+                if value('password'):
+                    updates['router_pass'] = value('password')
+                save_settings(**updates)
+                audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+            elif path == '/admin/default':
+                list_name = value('default_list')
+                with db() as cx:
+                    option = cx.execute('SELECT id FROM options WHERE list_name=?',(list_name,)).fetchone()
+                    if not option:
+                        raise ValueError('Choose an existing address-list option')
+                    cx.execute('UPDATE options SET is_default=0')
+                    cx.execute('UPDATE options SET is_default=1 WHERE id=?',(option['id'],))
+                audit(actor,'defaults','change',{'list':list_name})
+            elif path == '/admin/change-password':
+                current, new = value('current'),value('new')
+                if not new:
+                    raise ValueError('New password cannot be empty')
+                with db() as cx:
+                    row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(actor,)).fetchone()
+                    if not row or not verify_password(current,row['password_hash']):
+                        raise PermissionError('Current password is incorrect')
+                    cx.execute('UPDATE admins SET password_hash=? WHERE username=?',(password_hash(new),actor))
+                audit(actor,actor,'password_changed',{})
+                return self.redirect('/login','rm_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+            elif path == '/admin/group':
+                name = value('name').strip()
+                if not name or len(name)>70: raise ValueError('Invalid group name')
+                with db() as cx: cx.execute('INSERT INTO groups(name) VALUES(?)',(name,))
+                audit(actor,name,'add_group',{})
+            elif path == '/admin/option':
+                name, lst = value('name').strip(), value('list').strip()
+                if not name or len(name)>70 or not VALID_LIST.fullmatch(lst):
+                    raise ValueError('Invalid route option or address-list name')
+                with db() as cx:
+                    cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,?)',
+                              (int(value('group')),name,lst,1 if value('default')=='1' else 0))
+                audit(actor,lst,'add_option',{'default':value('default')=='1'})
+            elif path == '/admin/permission':
+                principal = value('principal').strip()
+                if not re.fullmatch(r'(ppp|hotspot):[^\s]{1,100}',principal): raise ValueError('Bad user identity')
+                ids = sorted(set(int(v) for v in values.get('allowed',[])))
+                if not set(ids).issubset({o['id'] for o in all_options()}): raise ValueError('Unknown option ID')
+                can_change = 1 if value('can_change')=='1' else 0
+                with db() as cx:
+                    cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?) ON CONFLICT(principal) DO UPDATE SET can_change=excluded.can_change,allowed=excluded.allowed',
+                              (principal,can_change,json.dumps(ids)))
+                audit(actor,principal,'set_policy',{'can_change':bool(can_change),'allowed':ids})
+            elif path == '/admin/selection':
+                principal = value('principal')
+                sessions = active_sessions()
+                ids = sorted(set(int(v) for v in values.get('option',[])))
+                set_selection(actor,principal,ids,sessions,privileged=True)
+            elif path == '/admin/sync':
+                sessions = active_sessions()
+                for principal in sorted({s['principal'] for s in sessions}):
+                    apply_for_principal(principal,sessions)
+                audit(actor,'online','sync_all',{'count':len(sessions)})
+            elif path == '/admin/new-admin':
+                name, pw = value('username').strip(), value('password')
+                if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or not pw:
+                    raise ValueError('Invalid admin name or empty password')
+                with db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
+                audit(actor,name,'new_admin',{})
+            else:
+                return self.send_html(render('Not found'),404)
+            self.redirect('/admin')
+        except Exception as exc:
+            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="/admin">بازگشت</a></p></section>'),400)
+
+    def login_page(self, error=False):
+        # Standalone, mobile-first login with no external resources.
+        notice = '<div class="error" role="alert">نام کاربری یا رمز عبور صحیح نیست.</div>' if error else ''
+        page = '''<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>ورود مدیریت | MikroTik Route Manager</title>
+<style>
+:root{font-family:Tahoma,"Segoe UI",Arial,sans-serif;color:#17243d;background:#f3f6fb}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:radial-gradient(ellipse at 18% 9%,#e4eeff 0,transparent 46%),#f3f6fb}
+.shell{width:100%;max-width:420px}
+.brand{display:flex;align-items:center;gap:12px;justify-content:center;margin-bottom:26px;direction:ltr}
+.logo{width:44px;height:44px;display:grid;place-items:center;background:linear-gradient(135deg,#2764dd,#133c94);border-radius:14px;color:white;font:bold 18px "Segoe UI",Arial,sans-serif;box-shadow:0 8px 22px #174ba327}
+.brand-name{color:#17243d;font:bold 17px "Segoe UI",Arial,sans-serif;letter-spacing:-.3px}
+.card{background:#fff;border:1px solid #e5ebf4;border-radius:22px;padding:36px;box-shadow:0 18px 48px rgba(19,48,96,.075)}
+.eyebrow{font-size:12px;color:#3365b9;font-weight:700;margin:0 0 7px}
+h1{font-size:24px;margin:0 0 9px;line-height:1.5;letter-spacing:-.4px}
+.intro{color:#6c7b94;font-size:13px;margin:0 0 29px;line-height:1.9}
+label{display:block;color:#34455f;font-size:13px;font-weight:700;margin:0 0 8px}
+.field{margin-bottom:19px}
+input{width:100%;height:47px;border:1px solid #dbe3ee;border-radius:11px;padding:0 14px;font:14px Tahoma,Arial,sans-serif;background:#fdfefe;color:#17243d;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus{border-color:#3674e8;box-shadow:0 0 0 3px #dceaff}
+input::placeholder{color:#9daac0}
+input[type=password]{direction:ltr;text-align:left}
+button{width:100%;height:49px;border:0;border-radius:11px;color:white;background:#245bd2;font:700 14px Tahoma,Arial,sans-serif;cursor:pointer;box-shadow:0 5px 14px #245bd22d;margin-top:5px}
+button:hover{background:#194cbf}
+button:focus-visible{outline:3px solid #a9c7ff;outline-offset:3px}
+.error{border:1px solid #f2c4c4;background:#fff5f5;color:#a32933;border-radius:10px;padding:11px 13px;font-size:13px;margin-bottom:20px}
+.footer{border-top:1px solid #edf1f7;margin-top:28px;padding-top:18px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:#8591a4}
+a{color:#245bd2;text-decoration:none;font-weight:700}
+a:hover{text-decoration:underline}
+.caption{font-size:12px;color:#98a5b7;text-align:center;margin-top:20px}
+@media(max-width:460px){body{padding:16px 12px}.card{padding:27px 22px;border-radius:18px}h1{font-size:22px}.brand{margin-bottom:19px}}
+</style>
+</head>
+<body>
+<main class="shell">
+<div class="brand"><div class="logo" aria-hidden="true">MR</div><span class="brand-name">MikroTik Route Manager</span></div>
+<section class="card" aria-labelledby="login-title">
+<p class="eyebrow">پنل مدیریت</p>
+<h1 id="login-title">ورود به حساب</h1>
+<p class="intro">برای مدیریت گزینه‌های Address List و دسترسی کاربران وارد شوید.</p>
+<!--LOGIN_ERROR-->
+<form action="/login" method="post">
+<div class="field"><label for="username">نام کاربری</label><input id="username" name="username" type="text" autocomplete="username" placeholder="admin" required autofocus></div>
+<div class="field"><label for="password">رمز عبور</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="رمز مدیریت" required></div>
+<button type="submit">ورود به پنل مدیریت</button>
+</form>
+<div class="footer"><span>فقط مدیریت Address List</span><a href="/">پنل انتخاب مسیر کاربران</a></div>
+</section>
+<p class="caption">MikroTik Route Manager · Standalone</p>
+</main>
+</body></html>'''
+        self.send_html(page.replace('<!--LOGIN_ERROR-->', notice))
+
+    def user_page(self):
+        ip = self.client_ip()
+        try:
+            sessions = active_sessions()
+        except Exception:
+            message = ('ارتباط با روتر برقرار نیست. لطفاً بعداً دوباره تلاش کنید. '
+                       'مدیر می‌تواند اتصال MikroTik را از بخش مدیریت بررسی کند.')
+            body = '<section class="card hero"><p class="eyebrow">انتخاب مسیر اینترنت</p><h1>انتخاب مسیر</h1>' \
+                   '<div class="warning-notice" role="status">' + message + '</div></section>'
+            return self.send_html(render(body))
+        own = [s for s in sessions if s['ip'] == ip]
+        if len({s['principal'] for s in own}) != 1:
+            body = ('<section class="card hero"><p class="eyebrow">انتخاب مسیر اینترنت</p>'
+                    '<h1>انتخاب مسیر</h1><p class="muted">برای مشاهده مسیرهای خود، ابتدا اتصال VPN یا HotSpot را برقرار کنید.</p>'
+                    '<div class="warning-notice">اتصال فعالی برای این دستگاه پیدا نشد.</div>'
+                    '<p class="muted">IP فعلی: <code>' + escape(ip) + '</code></p></section>')
+            return self.send_html(render(body))
+        principal = own[0]['principal']
+        selected = selection_for(principal)
+        policy = get_policy(principal)
+        options = all_options()
+        try:
+            synced = apply_for_principal(principal, sessions)
+        except Exception:
+            body = ('<section class="card hero"><h1>انتخاب مسیر</h1>'
+                    '<p class="muted">کاربر: ' + escape(own[0]['name']) + '</p>'
+                    '<div class="warning-notice" role="status">امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. '
+                    'مسیر فعال فعلاً قابل تأیید نیست.</div></section>')
+            return self.send_html(render(body))
+        selected_set = set(selected)
+        allowed_set = set(policy['allowed']) if policy['can_change'] else set()
+        # Only reveal the current profile and groups explicitly granted to this username.
+        groups = [g for g in all_groups() if g['options'] and (
+            {o['id'] for o in g['options']} == selected_set or
+            {o['id'] for o in g['options']}.issubset(allowed_set))]
+        active_groups = [
+            g for g in groups if {o['id'] for o in g['options']} == selected_set
+        ]
+        active = active_groups[0] if active_groups else None
+        active_html = (escape(active['icon']) + ' <strong>' + escape(active['name']) + '</strong>'
+                       if active else 'پروفایل نامشخص')
+        hero = (
+            '<section class="card user-summary" aria-label="وضعیت اتصال شما">'
+            '<div><p class="eyebrow">مسیر اینترنت</p><h1>انتخاب مسیر</h1>'
+            '<div class="user-meta"><span>کاربر: <strong>' + escape(own[0]['name']) + '</strong></span>'
+            '<span>' + escape(own[0]['kind']) + '</span>'
+            '<span>IP <code>' + escape(ip) + '</code></span></div></div>'
+            '<div class="active-summary"><span>✓ فعال:</span>' + active_html + '</div></section>')
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        message = ('<div class="success-notice" role="status">✓ پروفایل تغییر کرد.</div>'
+                   if query.get('updated') == ['1'] else '')
+        sections = []
+        for group in groups:
+            ids = {o['id'] for o in group['options']}
+            is_active = ids == selected_set
+            policy_allowed = bool(policy['can_change'] and ids.issubset(allowed_set))
+            icon = '<span class="tile-icon" aria-hidden="true">' + escape(group['icon']) + '</span>'
+            title = '<span class="tile-name">' + escape(group['name']) + '</span>'
+            if is_active:
+                tile = ('<div class="profile-tile is-active" aria-current="true">'
+                        '<span class="tile-check">✓ فعال</span>' + icon + title + '</div>')
+            elif policy_allowed:
+                tile = ('<form class="profile-form" action="/select-profile" method="post">'
+                        + self.csrf_field()
+                        + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                        + '<button type="submit" class="profile-tile" aria-label="انتخاب پروفایل '
+                        + escape(group['name']) + '">' + icon + title + '</button></form>')
+            else:
+                tile = ('<div class="profile-tile" aria-disabled="true">'
+                        + icon + title + '</div>')
+            sections.append(tile)
+        if sections:
+            profile_html = ('<section aria-label="پروفایل‌ها">'
+                            '<div class="selector-head"><h2>پروفایل‌های شما</h2>'
+                            '<p>برای تغییر، یک گزینه را لمس کنید</p></div>'
+                            '<div class="profile-grid">' + ''.join(sections) + '</div></section>')
+        else:
+            profile_html = '<div class="profile-empty">پروفایل مجازی برای انتخاب ثبت نشده است.</div>'
+        warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
+        warning_html = '<div class="warning-notice">تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.</div>' if warnings else ''
+        self.send_html(render(hero + message + profile_html + warning_html))
+
+
+    def admin_page(self):
+        router_error = ''
+        try:
+            sessions = active_sessions()
+        except Exception as exc:
+            sessions = []
+            router_error = str(exc)
+        options = all_options()
+        # Read-only suggestions from RouterOS. Admin may still enter a custom value.
+        known_lists = []
+        known_users = {'ppp':set(), 'hotspot':set()}
+        try:
+            known_lists = sorted({str(x['list']) for x in (
+                router_request('GET','ip/firewall/address-list') or []) if x.get('list')})[:400]
+        except Exception:
+            pass
+        for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+            try:
+                known_users[mode] = {str(x['name']) for x in (
+                    router_request('GET',endpoint) or []) if x.get('name')}
+            except Exception:
+                pass
+        with db() as cx:
+            groups = [dict(r) for r in cx.execute('SELECT * FROM groups ORDER BY id')]
+            policies = [dict(r) for r in cx.execute('SELECT * FROM policies ORDER BY principal')]
+            auditrows = [dict(r) for r in cx.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12')]
+        host,port = get_router_config()
+        router_user = setting('router_user')
+        tls_checked = setting('router_verify_tls','true').lower() in ('true','1','yes')
+        csrf = self.csrf_field()
+        testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
+        groups = all_groups()
+        body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
+        body += f'''<section class="card"><h2>ساخت گروه جدید</h2>
+        <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
+        <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
+        <label class="profile-label">آیکن گروه <span class="muted">ایموجی را انتخاب یا داخل کادر Paste کنید</span>
+        <input name="icon" value="🌐" maxlength="16" placeholder="🇺🇸 🌍 🔀"></label>
+        <div class="icon-presets" aria-label="نمونه آیکن‌ها">
+          <button type="button" data-icon="🇺🇸">🇺🇸</button><button type="button" data-icon="🇬🇧">🇬🇧</button>
+          <button type="button" data-icon="🇮🇷">🇮🇷</button><button type="button" data-icon="🇩🇪">🇩🇪</button>
+          <button type="button" data-icon="🌐">🌐</button><button type="button" data-icon="🔀">🔀</button>
+          <button type="button" data-icon="🛡️">🛡️</button><button type="button" data-icon="⚡">⚡</button>
+        </div>
+        <label class="profile-label">Address List</label>
+        <div class="profile-lists">
+          <div class="profile-list-row"><input name="list_name" list="router-lists" placeholder="انتخاب از روتر یا درج نام جدید" required><button class="secondary" type="button" data-remove-list>×</button></div>
+        </div>
+        <div class="profile-actions"><button type="button" class="secondary" data-add-list>+ افزودن Address List</button><button type="submit">ایجاد گروه</button></div>
+        </form><datalist id="router-lists">'''
+        body += ''.join('<option value="' + escape(name) + '">' for name in known_lists)
+        body += '</datalist></section>'
+        active_groups = [g for g in groups if g['options']]
+        if active_groups:
+            body += f'<section class="card"><h2>پروفایل پیش‌فرض کاربران جدید</h2><form method="post" action="/admin/group/default">{csrf}<div class="grid"><select name="group_id">'
+            body += ''.join(
+                f'<option value="{g["id"]}" {"selected" if g["is_default"] else ""}>{escape(g["name"])}</option>'
+                for g in active_groups)
+            body += '</select><button>ذخیره پیش‌فرض</button></div></form><p class="muted">این انتخاب برای کاربرانی اعمال می‌شود که هنوز انتخابی ذخیره نکرده‌اند.</p></section>'
+        # Permissions are intentionally based on the RouterOS username, NEVER on IP.
+        body += f'<section class="card"><h2>دسترسی کاربران</h2><p class="muted">نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.</p>'
+        body += f'<form id="grant-user-form" method="post" action="/admin/user/save">{csrf}<div class="grid">'
+        body += '<label>نام کاربر<input type="text" name="username" list="router-users" placeholder="نام کاربری VPN یا HotSpot" maxlength="100" autocomplete="off" required></label>'
+        router_users = sorted(known_users['ppp'] | known_users['hotspot'])[:400]
+        body += '<datalist id="router-users">'
+        body += ''.join('<option value="' + escape(name) + '">' for name in router_users)
+        body += '</datalist>'
+        body += '<label>نوع اتصال<select name="service"><option value="ppp">VPN / PPP</option><option value="hotspot">HotSpot</option></select></label></div>'
+        body += '<h3>دسترسی به انتخاب گروه‌ها</h3><div class="permission-checks">'
+        for group in active_groups:
+            body += (f'<label class="permission-option"><input type="checkbox" name="group_id" value="{group["id"]}">'
+                     + escape(group['icon']) + ' ' + escape(group['name']) + '</label>')
+        body += '</div><p class="muted">گروهی انتخاب نشود، کاربر اجازه تغییر مسیر ندارد.</p><button type="submit">ذخیره دسترسی کاربر</button></form></section>'
+        body += '<section class="card"><h2>دسترسی‌های ثبت‌شده</h2>'
+        if not policies:
+            body += '<p class="muted">هنوز دسترسی اختصاصی برای هیچ کاربری ثبت نشده است.</p>'
+        for policy in policies:
+            principal = policy['principal']
+            service, user = principal.split(':',1) if ':' in principal else ('ppp',principal)
+            allowed_ids = set(json.loads(policy['allowed'])) if policy['can_change'] else set()
+            permitted_groups = [
+                g for g in active_groups if {o['id'] for o in g['options']}.issubset(allowed_ids)]
+            names = '، '.join(g['name'] for g in permitted_groups) or 'بدون دسترسی'
+            body += (f'<details class="permission-record"><summary><strong>{escape(user)}</strong> '
+                     + f'<span class="muted">({escape(service)})</span> '
+                     + f'<span class="pill">{escape(names)}</span></summary>'
+                     + f'<form action="/admin/user/save" method="post">{csrf}'
+                     + f'<input type="hidden" name="principal" value="{escape(principal)}">'
+                     + '<h3>ویرایش گروه‌های مجاز</h3><div class="permission-checks">')
+            for group in active_groups:
+                enabled = {o['id'] for o in group['options']}.issubset(allowed_ids)
+                body += (f'<label class="permission-option"><input type="checkbox" name="group_id" '
+                         + f'value="{group["id"]}" {"checked" if enabled else ""}>'
+                         + escape(group['icon']) + ' ' + escape(group['name']) + '</label>')
+            body += ('</div><button type="submit">ذخیره تغییرات</button></form>'
+                     + f'<form class="subtle-form" method="post" action="/admin/user/delete">{csrf}'
+                     + f'<input type="hidden" name="principal" value="{escape(principal)}">'
+                     + '<button type="submit" class="danger-btn" data-delete-user>حذف دسترسی کاربر</button></form></details>')
+        body += '</section>'
+        body += '<h2 style="margin:24px 3px 10px">گروه‌های موجود · ویرایش یا حذف</h2>'
+        for group in groups:
+            default_note = '<span class="pill live">پیش‌فرض</span>' if group['is_default'] else ''
+            body += (f'<details class="card"><summary>{escape(group["name"])} · '
+                     f'{len(group["options"])} Address List {default_note}</summary>'
+                     + f'<form method="post" action="/admin/group/save" class="profile-editor">{csrf}'
+                     + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                     + f'<label class="profile-label">نام گروه<input name="name" required maxlength="70" value="{escape(group["name"])}"></label>'
+                     + f'<label class="profile-label">آیکن گروه<input name="icon" maxlength="16" value="{escape(group["icon"])}" placeholder="ایموجی را اینجا Paste کنید"></label>'
+                     + '<div class="icon-presets"><button type="button" data-icon="🇺🇸">🇺🇸</button><button type="button" data-icon="🇬🇧">🇬🇧</button><button type="button" data-icon="🇮🇷">🇮🇷</button><button type="button" data-icon="🇩🇪">🇩🇪</button><button type="button" data-icon="🌐">🌐</button><button type="button" data-icon="🔀">🔀</button></div>'
+                     + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
+            for option in group['options']:
+                body += (f'<div class="profile-list-row"><input name="list_name" '
+                         f'value="{escape(option["list_name"])}" list="router-lists" required>'
+                         '<button type="button" class="secondary" data-remove-list>×</button></div>')
+            if not group['options']:
+                body += ('<div class="profile-list-row"><input name="list_name" placeholder="Address List" required>'
+                         '<button type="button" class="secondary" data-remove-list>×</button></div>')
+            body += ('</div><div class="profile-actions"><button type="button" class="secondary" data-add-list>'
+                     '+ افزودن Address List</button><button type="submit">ذخیره تغییرات</button>'
+                     '</div></form>')
+            body += (f'<form class="subtle-form" method="post" action="/admin/group/delete">{csrf}'
+                     f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                     '<button type="submit" class="danger-btn" data-delete-group>حذف گروه</button></form></details>')
+        body += f'''<details class="card"><summary>تنظیمات اتصال MikroTik</summary>
+        <p class="muted">{escape(testmsg)}. اتصال از طریق REST API است.</p>
+        <form method="post" action="/admin/router">{csrf}<div class="grid">
+        <label>IP یا DNS روتر<input name="host" value="{escape(host)}" required></label>
+        <label>پورت HTTPS REST<input type="number" min="1" max="65535" name="port" value="{port}" required></label>
+        <label>نام کاربری API روتر<input name="username" value="{escape(router_user)}" required></label>
+        <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
+        <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
+        <button>ذخیره اتصال</button></form></details>'''
+        body += '''<details class="card"><summary>ساخت اسکریپت یوزر API میکروتیک</summary>
+        <p class="muted">گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.</p>
+        <form id="router-api-script" autocomplete="off">
+        <div class="grid">
+          <label>نام گروه در روتر<input name="api_group" value="mrm-rest" maxlength="40" required></label>
+          <label>نام کاربر در روتر<input name="api_user" value="mrm-api" maxlength="40" required></label>
+          <label>رمز کاربر<input name="api_password" type="password" autocomplete="new-password" required></label>
+          <label>نوع دسترسی<select name="api_role"><option value="read">فقط مشاهده</option>
+              <option value="write" selected>مدیریت Address List (دسترسی Write در RouterOS)</option></select></label>
+          <label>فقط از IP پنل<input name="api_source" value="10.1.1.5/32" placeholder="10.1.1.5/32" required></label>
+        </div>
+        <button type="button" data-generate-router-script>ایجاد اسکریپت کانفیگ</button>
+        <label>خروجی قابل کپی<textarea id="router-script-output" rows="5" readonly
+             placeholder="با انتخاب «ایجاد اسکریپت»، دستورات RouterOS اینجا ساخته می‌شوند."></textarea></label>
+        <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
+        <span id="router-script-status" class="muted" role="status"></span></form>
+        <p class="muted">نکته: سطح write فقط برای Address List نیست و در RouterOS می‌تواند تنظیمات دیگری را نیز تغییر دهد؛ این حساب را صرفاً به IP پنل محدود کنید.</p></details>'''
+        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
+        user_sessions = {}
+        for sess in sessions:
+            user_sessions.setdefault(sess['principal'],[]).append(sess)
+        for principal, connections in user_sessions.items():
+            selected_ids = set(selection_for(principal))
+            active_names = [
+                g['name'] for g in groups if g['options']
+                and {o['id'] for o in g['options']} == selected_ids
+            ]
+            name = active_names[0] if active_names else 'بدون پروفایل'
+            user = connections[0]['name']
+            ips = '، '.join(escape(x['ip']) for x in connections)
+            granted = get_policy(principal)
+            grants = [g['name'] for g in active_groups
+                      if granted['can_change'] and {o['id'] for o in g['options']}.issubset(set(granted['allowed']))]
+            svc = 'hotspot' if principal.startswith('hotspot:') else 'ppp'
+            body += ('<div class="online-user"><div><strong>' + escape(user)
+                     + '</strong> <button type="button" class="secondary"'
+                     + ' data-grant-user="' + escape(user) + '"'
+                     + ' data-grant-service="' + svc + '">دسترسی</button>'
+                     + '<div class="permitted">گروه‌های مجاز: '
+                     + escape('، '.join(grants) or 'تعریف نشده') + '</div></div>'
+                     + '<div><div class="meta">' + escape(str(len(connections))) + ' اتصال · '
+                     + ips + '</div><div class="chosen">مسیر فعلی: ' + escape(name)
+                     + '</div></div></div>')
+        body += '</div></section>'
+        body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'
+        body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
+        for r in auditrows:
+            body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
+        body += '</table></section>'
+        self.send_html(render(body,'مدیریت'))
+
+
+def run():
+    init_db()
+    server = ThreadingHTTPServer((HOST,PORT),Handler)
+    server.cookie_key = session_secret()
+    server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
+    print(f'Route Manager listening on {HOST}:{PORT}',flush=True)
+    threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
+    server.serve_forever()
+
+def option_ids_from_lists(names):
+    mapping = {o['list_name']:o['id'] for o in all_options()}
+    unknown = sorted(set(names)-mapping.keys())
+    if unknown:
+        raise ValueError('Unknown Address List option(s): '+', '.join(unknown))
+    return sorted(set(mapping[x] for x in names))
+
+
+def parse_lists(value):
+    return [x.strip() for x in value.split(',') if x.strip()]
+
+
+def cli(argv):
+    parser = argparse.ArgumentParser(description='MikroTik Route Manager, web + single-container CLI')
+    sub = parser.add_subparsers(dest='command',required=True)
+    setup = sub.add_parser('setup', help='One-time setup: admin password and RouterOS connection')
+    cfg = sub.add_parser('configure',help='Set router connection, securely prompt for password')
+    cfg.add_argument('--host')
+    cfg.add_argument('--port',type=int)
+    cfg.add_argument('--user')
+    cfg.add_argument('--password-prompt',action='store_true')
+    cfg.add_argument('--tls-verify',choices=['yes','no'])
+    sub.add_parser('show',help='Show configuration without secrets')
+    reset = sub.add_parser('reset-admin',help='Reset a local admin password from container console')
+    reset.add_argument('--user',default='admin')
+    reset.add_argument('--password-prompt',action='store_true',required=True)
+    d = sub.add_parser('set-default',help='Set default address list for new users')
+    d.add_argument('--list',required=True)
+    a = sub.add_parser('add-option',help='Add selectable Address List')
+    a.add_argument('--group',required=True)
+    a.add_argument('--name',required=True)
+    a.add_argument('--list',required=True)
+    a.add_argument('--default',action='store_true')
+    permit = sub.add_parser('permit',help='Set permissions for PPP or HotSpot principal')
+    permit.add_argument('--user',required=True)
+    permit.add_argument('--can-change',choices=['yes','no'],required=True)
+    permit.add_argument('--lists',default='')
+    choose = sub.add_parser('select',help='Set memberships of an online user')
+    choose.add_argument('--user',required=True)
+    choose.add_argument('--lists',default='')
+    sub.add_parser('sync',help='Sync active PPP and HotSpot sessions now')
+    sub.add_parser('check',help='Check RouterOS REST connectivity')
+    args = parser.parse_args(argv)
+    init_db()
+    if args.command=='setup':
+        # One safe terminal command, no passwords in shell history or logs.
+        with db() as cx:
+            current_admin = cx.execute('SELECT username FROM admins ORDER BY username LIMIT 1').fetchone()
+        admin_name = current_admin['username'] if current_admin else 'admin'
+        print('MikroTik Route Manager setup')
+        print('Administrator:', admin_name)
+        admin_password = getpass.getpass('New admin password: ')
+        if not admin_password:
+            parser.error('admin password cannot be empty')
+        confirmed = getpass.getpass('Confirm admin password: ')
+        if not hmac.compare_digest(admin_password, confirmed):
+            parser.error('admin passwords did not match')
+        host = input('MikroTik IP/host [' + setting('router_host','192.168.88.1') + ']: ').strip() or setting('router_host','192.168.88.1')
+        if not re.fullmatch(r'[a-zA-Z0-9.:-]{1,253}',host):
+            parser.error('invalid MikroTik IP/host')
+        port_text = input('HTTPS REST port [' + setting('router_port','443') + ']: ').strip() or setting('router_port','443')
+        if not port_text.isdecimal() or not 1 <= int(port_text) <= 65535:
+            parser.error('invalid REST port')
+        prev_user = setting('router_user')
+        router_user = input('RouterOS API username [' + (prev_user or 'optional') + ']: ').strip() or prev_user
+        if router_user and (len(router_user)>100 or any(ch.isspace() for ch in router_user)):
+            parser.error('invalid RouterOS username')
+        router_password = getpass.getpass('RouterOS API password (Enter = keep/skip): ')
+        verify_default = setting('router_verify_tls','true').lower() in ('true','yes','1')
+        tls_prompt = 'Y/n' if verify_default else 'y/N'
+        verify_input = input('Verify RouterOS TLS certificate [' + tls_prompt + ']: ').strip().lower()
+        if verify_input not in ('','y','yes','n','no'):
+            parser.error('answer Y or N for TLS verification')
+        verify_tls = verify_default if not verify_input else verify_input in ('y','yes')
+        with db() as cx:
+            cx.execute('INSERT INTO admins(username,password_hash) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash',
+                       (admin_name,password_hash(admin_password)))
+            values = {'router_host':host,'router_port':str(int(port_text)),
+                      'router_user':router_user,'router_verify_tls':'true' if verify_tls else 'false'}
+            if router_password:
+                values['router_pass'] = router_password
+            for key,val in values.items():
+                cx.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(key,val))
+        print('Setup saved. Sign in at http://SERVER-IP:8088/login with user '+admin_name)
+        if not router_user or not (router_password or setting('router_pass')):
+            print('RouterOS sync stays paused until REST API credentials are provided.')
+    elif args.command=='configure':
+        settings = {}
+        if args.host:
+            if not re.fullmatch(r'[a-zA-Z0-9.:-]{1,253}',args.host):
+                parser.error('invalid host')
+            settings['router_host']=args.host
+        if args.port is not None:
+            if not 1<=args.port<=65535: parser.error('port must be 1-65535')
+            settings['router_port']=str(args.port)
+        if args.user is not None: settings['router_user']=args.user
+        if args.password_prompt:
+            pw = getpass.getpass('RouterOS API password: ')
+            if not pw: parser.error('empty password')
+            settings['router_pass']=pw
+        if args.tls_verify:
+            settings['router_verify_tls']='true' if args.tls_verify=='yes' else 'false'
+        save_settings(**settings)
+        print('Router configuration saved. Run check to test connection.')
+    elif args.command=='reset-admin':
+        pw=getpass.getpass('New local administrator password: ')
+        if not pw: parser.error('password cannot be empty')
+        with db() as cx:
+            row=cx.execute('SELECT 1 FROM admins WHERE username=?',(args.user,)).fetchone()
+            if not row: parser.error('administrator does not exist')
+            cx.execute('UPDATE admins SET password_hash=? WHERE username=?',(password_hash(pw),args.user))
+        print('Password updated for',args.user)
+    elif args.command=='show':
+        host,port=get_router_config()
+        print(f'Router: {host}:{port}; user: {setting("router_user") or "NOT SET"}; API password: {"SET" if setting("router_pass") else "NOT SET"}; TLS verify: {setting("router_verify_tls")}')
+        print('Defaults:',','.join(o['list_name'] for o in all_options() if o['is_default']))
+    elif args.command=='set-default':
+        if not VALID_LIST.fullmatch(args.list): parser.error('invalid list')
+        with db() as cx:
+            row = cx.execute('SELECT id FROM options WHERE list_name=?',(args.list,)).fetchone()
+            if not row: parser.error('first create this address list option')
+            cx.execute('UPDATE options SET is_default=0')
+            cx.execute('UPDATE options SET is_default=1 WHERE id=?',(row['id'],))
+        print('Default for NEW users:',args.list)
+    elif args.command=='add-option':
+        if not args.name.strip() or not VALID_LIST.fullmatch(args.list): parser.error('invalid name or list')
+        with db() as cx:
+            row = cx.execute('SELECT id FROM groups WHERE name=?',(args.group,)).fetchone()
+            if row: gid=row['id']
+            else:
+                gid = cx.execute('INSERT INTO groups(name) VALUES(?)',(args.group,)).lastrowid
+            cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,?)',
+                       (gid,args.name,args.list,int(args.default)))
+        print('Option created:',args.group,args.name,args.list)
+    elif args.command=='permit':
+        if not re.fullmatch(r'(ppp|hotspot):[^\s]{1,100}',args.user): parser.error('invalid user identifier')
+        ids = option_ids_from_lists(parse_lists(args.lists))
+        with db() as cx:
+            cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?) ON CONFLICT(principal) DO UPDATE SET can_change=excluded.can_change,allowed=excluded.allowed',
+                       (args.user,int(args.can_change=='yes'),json.dumps(ids)))
+        audit('cli',args.user,'permit',{'allowed':ids,'can_change':args.can_change})
+        print('Saved permissions for',args.user)
+    elif args.command=='select':
+        ids=option_ids_from_lists(parse_lists(args.lists))
+        result=set_selection('cli',args.user,ids,active_sessions(),privileged=True)
+        print(json.dumps(result,ensure_ascii=False))
+    elif args.command=='sync':
+        print('Synced sessions:',reconcile_all())
+    elif args.command=='check':
+        print('RouterOS PPP active:',len(router_request('GET','ppp/active') or []))
+        print('RouterOS HotSpot active:',len(router_request('GET','ip/hotspot/active') or []))
+        print('REST API connection works')
+
+
+if __name__=='__main__':
+    import sys
+    if len(sys.argv)==1 or sys.argv[1]=='serve':
+        run()
+    else:
+        cli(sys.argv[1:])
+) + '"';
+    const policy = val('api_role') === 'write'
+       ? 'read,write,api,rest-api' : 'read,api,rest-api';
+    output.value = '/user group add name=' + quote(group) + ' policy=' + policy + '\n'
+      + '/user add name=' + quote(user) + ' group=' + quote(group)
+      + ' password=' + quote(password) + ' address=' + source;
+    status.textContent = 'اسکریپت ساخته شد. فقط روی روتر موردنظر اجرا کنید.';
+    return;
+  }
+  const copyRouter = event.target.closest('[data-copy-router-script]');
+  if (copyRouter) {
+    const output = document.getElementById('router-script-output');
+    const status = document.getElementById('router-script-status');
+    if (!output || !output.value) return;
+    output.select();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(output.value).then(() => {
+        if (status) status.textContent = 'اسکریپت کپی شد.';
+      }).catch(() => { if(status) status.textContent = 'متن انتخاب شده؛ Ctrl+C را بزنید.'; });
+    } else {
+      if(status) status.textContent = 'متن انتخاب شده؛ Ctrl+C را بزنید.';
+    }
+    return;
+  }
   const add = event.target.closest('[data-add-list]');
   if (add) {
     const form = add.closest('form');
@@ -1406,6 +2331,23 @@ a:hover{text-decoration:underline}
         <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
         <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
         <button>ذخیره اتصال</button></form></details>'''
+        body += '''<details class="card"><summary>ساخت اسکریپت یوزر API میکروتیک</summary>
+        <p class="muted">گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.</p>
+        <form id="router-api-script" autocomplete="off">
+        <div class="grid">
+          <label>نام گروه در روتر<input name="api_group" value="mrm-rest" maxlength="40" required></label>
+          <label>نام کاربر در روتر<input name="api_user" value="mrm-api" maxlength="40" required></label>
+          <label>رمز کاربر<input name="api_password" type="password" autocomplete="new-password" required></label>
+          <label>نوع دسترسی<select name="api_role"><option value="read">فقط مشاهده</option>
+              <option value="write" selected>مدیریت Address List (دسترسی Write در RouterOS)</option></select></label>
+          <label>فقط از IP پنل<input name="api_source" value="10.1.1.5/32" placeholder="10.1.1.5/32" required></label>
+        </div>
+        <button type="button" data-generate-router-script>ایجاد اسکریپت کانفیگ</button>
+        <label>خروجی قابل کپی<textarea id="router-script-output" rows="5" readonly
+             placeholder="با انتخاب «ایجاد اسکریپت»، دستورات RouterOS اینجا ساخته می‌شوند."></textarea></label>
+        <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
+        <span id="router-script-status" class="muted" role="status"></span></form>
+        <p class="muted">نکته: سطح write فقط برای Address List نیست و در RouterOS می‌تواند تنظیمات دیگری را نیز تغییر دهد؛ این حساب را صرفاً به IP پنل محدود کنید.</p></details>'''
         body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
         user_sessions = {}
         for sess in sessions:
