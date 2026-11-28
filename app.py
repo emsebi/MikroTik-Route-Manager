@@ -524,6 +524,7 @@ def render(body, title='انتخاب مسیر', message=''):
     notice = f'<div class="notice" role="status">{escape(message)}</div>' if message else ''
     is_admin = title == 'مدیریت'
     nav = '<a class="admin-link" href="/">بازگشت به انتخاب مسیر</a> · <a class="admin-link" href="/logout">خروج</a>' if is_admin else '<a class="admin-link" href="/login" aria-label="ورود مدیر">⚙ ورود مدیر</a>'
+    script_tag = '<script src="/assets/admin.js" defer></script>' if is_admin else ''
     return f'''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
@@ -570,6 +571,7 @@ def render(body, title='انتخاب مسیر', message=''):
     .active-item{{padding:7px 12px;border-radius:10px;background:#e5f7ed;color:#196a41;font-size:12px;font-weight:700}}
     .empty-state{{padding:10px 0 6px;color:#79879b;font-size:14px}}
     .footer-note{{font-size:11px;text-align:center;color:#9ba6b7;margin-top:27px}}
+    .profile-editor{{margin:8px 0 0}}.profile-lists{{display:grid;gap:9px;margin:11px 0}}.profile-list-row{{display:flex;align-items:center;gap:9px}}.profile-list-row input{{flex:1;min-width:0}}.profile-list-row button{{background:#edf2fc!important;color:#6a7c97!important;padding:8px 12px!important}}.subtle-form{{display:inline-block;margin:8px 0}}details.card>summary{{cursor:pointer;font-weight:700;font-size:15px}}details.card[open]>summary{{margin-bottom:13px}}.profile-label{{font-size:13px;font-weight:700}}.profile-actions{{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:12px}}.profile-actions button.secondary{{background:#edf2fc;color:#2554a6}}.profile-actions .danger-btn{{background:#fff1f1!important;color:#b13333!important}}
     label{{display:block;padding:6px 0}}
     input[type=text],input[type=password],input[type=number],select{{box-sizing:border-box;padding:10px;border:1px solid #bcc7d4;border-radius:8px;width:100%;font-size:14px}}
     input[type=checkbox]{{margin:0 0 0 7px;width:17px;height:17px;vertical-align:middle}}
@@ -582,7 +584,38 @@ def render(body, title='انتخاب مسیر', message=''):
     </style></head><body><main>
     <header class="topbar"><div class="identity"><span class="logo" aria-hidden="true">MR</span><span class="brand">MikroTik Route Manager</span></div><nav>{nav}</nav></header>
     {notice}{body}<p class="footer-note">انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN</p>
-    </main></body></html>'''
+    {script_tag}</main></body></html>'''
+
+ADMIN_JS = r"""
+document.addEventListener('click', function(event) {
+  const add = event.target.closest('[data-add-list]');
+  if (add) {
+    const form = add.closest('form');
+    const container = form && form.querySelector('.profile-lists');
+    if (!container || container.querySelectorAll('.profile-list-row').length >= 30) return;
+    const row = document.createElement('div');
+    row.className = 'profile-list-row';
+    row.innerHTML = '<input name="list_name" aria-label="Address List" placeholder="Address List" required>'
+      + '<button type="button" class="secondary" data-remove-list aria-label="حذف این لیست">×</button>';
+    container.appendChild(row);
+    row.querySelector('input').focus();
+    return;
+  }
+  const remove = event.target.closest('[data-remove-list]');
+  if (remove) {
+    const row = remove.closest('.profile-list-row');
+    const container = row && row.closest('.profile-lists');
+    if (!row || !container) return;
+    if (container.querySelectorAll('.profile-list-row').length > 1) row.remove();
+    else row.querySelector('input').value = '';
+    return;
+  }
+  const del = event.target.closest('[data-delete-group]');
+  if (del && !window.confirm('این پروفایل و لیست‌های آن حذف شوند؟')) {
+    event.preventDefault();
+  }
+});
+"""
 
 def checkboxes(opts, selected, allowed=None):
     allowed_set = set(allowed) if allowed is not None else None
@@ -614,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         if cookies:
             self.send_header('Set-Cookie',cookies)
         self.end_headers()
@@ -676,6 +709,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            if path == '/assets/admin.js':
+                data = ADMIN_JS.encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type','application/javascript; charset=utf-8')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == '/healthz':
                 return self.send_html('OK')
             if path == '/login':
