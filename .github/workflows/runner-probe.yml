@@ -1,0 +1,19 @@
+name: VM runner access probe
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/runner-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'emsebi/MikroTik-Route-Manager'
+    runs-on: [self-hosted, Linux, X64, ems-ipam-lab]
+    timeout-minutes: 3
+    steps:
+      - name: Verify Docker available on existing VM runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker info >/dev/null
+          echo "Existing host runner and Docker are accessible for this repository."
