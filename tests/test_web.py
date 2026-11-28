@@ -58,4 +58,62 @@ class WebTest(unittest.TestCase):
         html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
         self.assertNotIn('test-api-pw',html)
 
+
+    def test_user_home_shows_active_route_and_allows_one_tap_switch(self):
+        """VPN user sees the route page first; a fixed default stays selected."""
+        with app.db() as cx:
+            gid = cx.execute("SELECT id FROM groups WHERE name='VPN'").fetchone()['id']
+            option_id = cx.execute(
+                "INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,0)",
+                (gid, 'VPN 1', 'VPN1')).lastrowid
+            cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?)',
+                       ('ppp:TEST',1,app.json.dumps([option_id])))
+        sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1',
+                     'name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), \
+             mock.patch.object(app,'reconcile_session',
+                               return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
+            page = self.opener.open(self.url+'/',timeout=5).read().decode()
+            self.assertIn('انتخاب مسیر',page)
+            self.assertIn('مسیرهای فعال شما',page)
+            self.assertIn('RM-DEFAULT',page)
+            self.assertIn('VPN 1',page)
+            self.assertIn('action="/toggle"',page)
+            self.assertIn('href="/login"',page)
+            self.assertNotIn('رمز عبور',page)
+
+            csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            saved = self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+            self.assertIn('تغییر مسیر اعمال شد',saved)
+            active_lists = {o['list_name'] for o in app.all_options()
+                            if o['id'] in app.selection_for('ppp:TEST')}
+            self.assertEqual(active_lists,{'RM-DEFAULT','VPN1'})
+            self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+            active_lists = {o['list_name'] for o in app.all_options()
+                            if o['id'] in app.selection_for('ppp:TEST')}
+            self.assertEqual(active_lists,{'RM-DEFAULT'})
+
+    def test_home_without_vpn_explains_connection_and_offers_admin_link(self):
+        page = self.opener.open(self.url+'/',timeout=5).read().decode()
+        self.assertIn('اتصال فعالی برای این دستگاه پیدا نشد',page)
+        self.assertIn('href="/login"',page)
+        self.assertNotIn('نام کاربری<input',page)
+
+    def test_user_cannot_toggle_unpermitted_route(self):
+        with app.db() as cx:
+            gid = cx.execute("SELECT id FROM groups WHERE name='VPN'").fetchone()['id']
+            option_id = cx.execute(
+                "INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,0)",
+                (gid,'VPN 2','VPN2')).lastrowid
+        sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1',
+                     'name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), \
+             mock.patch.object(app,'reconcile_session',
+                               return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
+            csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            with self.assertRaises(urllib.error.HTTPError) as rejection:
+                self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+            self.assertEqual(rejection.exception.code,400)
+            self.assertNotIn(option_id,app.selection_for('ppp:TEST'))
+
 if __name__=='__main__': unittest.main()
