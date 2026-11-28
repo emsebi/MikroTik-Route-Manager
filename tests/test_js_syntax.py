@@ -30,6 +30,61 @@ class ClientSideJSTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0,
                                  label + ': ' + result.stderr)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node is not installed')
+    def test_router_bootstrap_uses_same_form_fields_and_enables_https(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / 'admin.js'
+            script_path.write_text(app.ADMIN_JS, encoding='utf-8')
+            runner = Path(tmp) / 'runner.cjs'
+            runner.write_text(r"""
+const vm = require('node:vm');
+const fs = require('node:fs');
+let listener = null;
+const values = {
+  host: '10.55.0.1', port: '9443', username: 'ems-api',
+  password: 'secret$"test', api_group: 'ems-group',
+  api_source: '10.8.1.5/32', api_role: 'write'
+};
+const output = {value:''};
+const status = {textContent:''};
+const form = {querySelector(selector) {
+  const match = selector.match(/\[name="([^"]+)"\]/);
+  if (!match) throw new Error('missing field '+selector);
+  return {value:values[match[1]]};
+}};
+const document = {
+  addEventListener(name, fn) { if (name==='click') listener=fn; },
+  getElementById(id) {
+    return id==='router-connection-form' ? form :
+           id==='router-script-output' ? output :
+           id==='router-script-status' ? status : null;
+  }
+};
+vm.runInNewContext(fs.readFileSync(process.argv[2],'utf8'),{document,window:{},console});
+const target={closest(selector) {
+  return selector==='[data-generate-router-script]' ? {dataset:{}} : null;
+}};
+listener({target});
+for(const part of [
+  '/ip service set $emsService port=9443 disabled=no',
+  'available-from=10.8.1.5/32',
+  'address=10.8.1.5/32',
+  'name="ems-group"',
+  'name="ems-api"',
+  'policy=read,write,api,rest-api',
+  'www-ssl',
+  '/certificate sign'
+]) if(!output.value.includes(part))throw new Error('Missing '+part);
+if(!output.value.includes('secret\\    unittest.main()
+))throw new Error('dollar not escaped');
+if(!output.value.includes('\\"test'))throw new Error('quote not escaped');
+""", encoding='utf-8')
+            result = subprocess.run(
+                ['node', str(runner), str(script_path)],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
 
 if __name__ == '__main__':
     unittest.main()
