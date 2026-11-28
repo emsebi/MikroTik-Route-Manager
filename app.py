@@ -949,58 +949,54 @@ a:hover{text-decoration:underline}
                     '<div class="warning-notice" role="status">امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. '
                     'مسیر فعال فعلاً قابل تأیید نیست.</div></section>')
             return self.send_html(render(body))
-        active = [o for o in options if o['id'] in selected]
-        active_html = ''.join('<span class="active-item">✓ ' + escape(o['name']) + '</span>' for o in active)
+        groups = [g for g in all_groups() if g['options']]
+        selected_set = set(selected)
+        active_groups = [
+            g for g in groups if {o['id'] for o in g['options']}.issubset(selected_set)
+        ]
+        active_html = ''.join(
+            '<span class="active-item">✓ ' + escape(g['name']) + '</span>'
+            for g in active_groups)
         if not active_html:
-            active_html = '<span class="empty-state">هنوز مسیری انتخاب نشده است.</span>'
-        user_kind = escape(own[0]['kind'])
+            active_html = '<span class="empty-state">هنوز پروفایلی انتخاب نشده است.</span>'
         hero = ('<section class="card hero"><p class="eyebrow">مسیر اینترنت من</p>'
                 '<div class="row"><h1>انتخاب مسیر</h1><span class="pill live">● متصل</span></div>'
-                '<p class="muted">کاربر: <strong>' + escape(own[0]['name']) + '</strong> · '
-                + user_kind + ' · <code>' + escape(ip) + '</code></p>'
-                '<p class="eyebrow" style="margin-top:22px">مسیرهای فعال شما</p>'
+                '<p class="muted">کاربر متصل: <strong>' + escape(own[0]['name']) + '</strong> · '
+                + escape(own[0]['kind']) + ' · <code>' + escape(ip) + '</code></p>'
+                '<p class="eyebrow" style="margin-top:22px">پروفایل‌های فعال شما</p>'
                 '<div class="active-path">' + active_html + '</div></section>')
         updated = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('updated', [])
         message = '<div class="success-notice" role="status">✓ تغییر مسیر اعمال شد.</div>' if updated == ['1'] else ''
-        if policy['can_change']:
-            helper = '<p class="muted">برای فعال یا غیرفعال‌کردن هر مسیر، روی گزینه آن بزنید. تغییر بلافاصله اعمال می‌شود.</p>'
-        else:
-            helper = '<div class="notice">تغییر مسیر برای این حساب توسط مدیر غیرفعال است.</div>'
+        helper = '<p class="muted">با لمس هر پروفایل، همه Address Listهای آن با هم فعال یا غیرفعال می‌شوند.</p>'
         sections = []
-        groups = {}
-        for option in options:
-            groups.setdefault(option['group_name'], []).append(option)
-        for group, items in groups.items():
-            buttons = []
-            for option in items:
-                is_active = option['id'] in selected
-                permitted = bool(policy['can_change'] and option['id'] in policy['allowed'])
-                state = 'فعال ✓' if is_active else ('قابل انتخاب' if permitted else 'غیرفعال')
-                classes = 'route-choice' + (' selected' if is_active else '')
-                option_id = int(option['id'])
-                if permitted:
-                    buttons.append(
-                        '<form class="route-form" action="/toggle" method="post">' + self.csrf_field()
-                        + f'<input type="hidden" name="option_id" value="{option_id}">'
-                        + f'<button type="submit" class="{classes}">'
-                        + '<span><span class="name">' + escape(option['name']) + '</span>'
-                        + '<span class="list-name">' + escape(option['list_name']) + '</span></span>'
-                        + '<span class="route-state">' + state + '</span></button></form>'
-                    )
-                else:
-                    buttons.append(
-                        f'<div class="{classes}" aria-disabled="true">'
-                        + '<span><span class="name">' + escape(option['name']) + '</span>'
-                        + '<span class="list-name">' + escape(option['list_name']) + '</span></span>'
-                        + '<span class="route-state">' + ('فعال ✓' if is_active else 'بدون مجوز') + '</span></div>'
-                    )
-            sections.append('<section class="route-group"><h2>' + escape(group) + '</h2>'
-                            + '<div class="route-grid">' + ''.join(buttons) + '</div></section>')
-        if not sections:
-            sections.append('<section class="card"><p>هنوز مسیری تعریف نشده است.</p></section>')
+        for group in groups:
+            ids = {o['id'] for o in group['options']}
+            is_active = ids.issubset(selected_set)
+            change_ids = ids if is_active else (ids - selected_set)
+            permitted = bool(policy['can_change'] and change_ids.issubset(set(policy['allowed'])))
+            label = 'فعال ✓' if is_active else ('انتخاب' if permitted else 'بدون مجوز')
+            classes = 'route-choice' + (' selected' if is_active else '')
+            lists = '، '.join(escape(o['list_name']) for o in group['options'])
+            if permitted:
+                control = ('<form class="route-form" action="/toggle-group" method="post">'
+                           + self.csrf_field()
+                           + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                           + f'<button type="submit" class="{classes}">'
+                           + '<span><span class="name">' + escape(group['name']) + '</span>'
+                           + '<span class="list-name">' + lists + '</span></span>'
+                           + '<span class="route-state">' + label + '</span></button></form>')
+            else:
+                control = (f'<div class="{classes}" aria-disabled="true">'
+                           + '<span><span class="name">' + escape(group['name']) + '</span>'
+                           + '<span class="list-name">' + lists + '</span></span>'
+                           + '<span class="route-state">' + label + '</span></div>')
+            sections.append(control)
+        profile_html = ('<section class="route-group"><h2>پروفایل‌های قابل انتخاب</h2>'
+                        '<div class="route-grid">' + ''.join(sections) + '</div></section>'
+                        if sections else '<section class="card"><p>هنوز پروفایلی تعریف نشده است.</p></section>')
         warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
         warning_html = '<div class="warning-notice">تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.</div>' if warnings else ''
-        self.send_html(render(hero + message + helper + ''.join(sections) + warning_html))
+        self.send_html(render(hero + message + helper + profile_html + warning_html))
 
 
     def admin_page(self):
