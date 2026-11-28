@@ -36,6 +36,8 @@ TRUSTED_PROXY_IPS = {x.strip() for x in os.getenv('TRUSTED_PROXY_IPS', '').split
 SESSION_TTL = 8 * 3600
 DB_LOCK = threading.RLock()
 ROUTER_LOCK = threading.RLock()
+PROFILE_ATTEMPTS = {}
+PROFILE_ATTEMPTS_LOCK = threading.Lock()
 VALID_LIST = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
 
 
@@ -432,6 +434,45 @@ def audit(actor, target, action, details):
                    (int(time.time()), actor, target, action, json.dumps(details,ensure_ascii=False)))
 
 
+def authorize_profile(principal, group_id, password, ip):
+    """Verify target profile access before ANY network changes."""
+    group = next((g for g in all_groups() if g['id'] == group_id), None)
+    if not group or not group['options']:
+        raise ValueError('Profile not found')
+    policy = get_policy(principal)
+    target = {o['id'] for o in group['options']}
+    if not policy['can_change'] or not target.issubset(set(policy['allowed'])):
+        raise PermissionError('This profile is unavailable to your account')
+    # Admin-controlled, per-profile optional passcode, stored as salted PBKDF2 hash.
+    with db() as cx:
+        row = cx.execute('SELECT password_hash FROM groups WHERE id=?',(group_id,)).fetchone()
+    record = row['password_hash'] if row else ''
+    if record:
+        key = (ip,group_id)
+        now = time.monotonic()
+        with PROFILE_ATTEMPTS_LOCK:
+            recent = [t for t in PROFILE_ATTEMPTS.get(key,[]) if now-t < 300]
+            if len(recent) >= 8:
+                raise PermissionError('Too many attempts. Try again in five minutes.')
+            # Count even failed attempts; successful verification clears the counter.
+            recent.append(now)
+            PROFILE_ATTEMPTS[key] = recent
+        if not verify_password(password,record):
+            raise PermissionError('Incorrect profile password')
+        with PROFILE_ATTEMPTS_LOCK:
+            PROFILE_ATTEMPTS.pop(key,None)
+    return sorted(target)
+
+
+def select_profile(actor, principal, group_id, password, sessions, ip):
+    """Switch exactly one profile: old app-owned list entries are removed."""
+    target = authorize_profile(principal,group_id,password,ip)
+    if set(selection_for(principal)) == set(target):
+        return []
+    return set_selection(actor,principal,target,sessions,privileged=True)
+
+
+
 def reconcile_session(sess, selected):
     """Only add/remove records with the exact app ownership comment.
     Do not delete PPP-created dynamic or manually owned address-list entries.
@@ -784,67 +825,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
-            if path == '/toggle-group':
-                sessions = active_sessions()
-                own = [s for s in sessions if s['ip'] == self.client_ip()]
-                if len({s['principal'] for s in own}) != 1:
-                    raise PermissionError('VPN / HotSpot session not recognized')
-                principal = own[0]['principal']
-                group_id = int(value('group_id'))
-                group = next((g for g in all_groups() if g['id'] == group_id), None)
-                if not group or not group['options']:
-                    raise ValueError('Unknown or empty group')
-                profile_ids = {o['id'] for o in group['options']}
-                old = set(selection_for(principal))
-                chosen = old - profile_ids if profile_ids.issubset(old) else old | profile_ids
-                policy = get_policy(principal)
-                if not policy['can_change'] or not ((chosen ^ old) <= set(policy['allowed'])):
-                    raise PermissionError('This profile is not permitted')
-                set_selection('user:'+principal, principal, sorted(chosen), sessions)
-                return self.redirect('/?updated=1')
-            if path == '/toggle':
+            if path == '/select-profile':
                 sessions = active_sessions()
                 ip = self.client_ip()
                 own = [s for s in sessions if s['ip'] == ip]
                 if len({s['principal'] for s in own}) != 1:
-                    raise PermissionError('Current IP is not a unique active VPN/HotSpot user')
+                    raise PermissionError('VPN or HotSpot user could not be identified')
                 principal = own[0]['principal']
-                option_id = int(value('option_id'))
-                valid_options = {o['id'] for o in all_options()}
-                if option_id not in valid_options:
-                    raise ValueError('Unknown route option')
-                policy = get_policy(principal)
-                if not policy['can_change'] or option_id not in policy['allowed']:
-                    raise PermissionError('Changing this route is not allowed')
-                selected = set(selection_for(principal))
-                if option_id in selected:
-                    selected.remove(option_id)
-                else:
-                    selected.add(option_id)
-                set_selection('user:'+principal, principal, sorted(selected), sessions)
+                try:
+                    select_profile('user:'+principal,principal,int(value('group_id')),
+                                   value('profile_password'),sessions,ip)
+                except PermissionError as exc:
+                    if str(exc) == 'Incorrect profile password':
+                        return self.redirect('/?error=bad-password')
+                    if str(exc).startswith('Too many attempts'):
+                        return self.redirect('/?error=rate-limit')
+                    raise
                 return self.redirect('/?updated=1')
-            if path == '/select':
-                sessions = active_sessions()
-                ip = self.client_ip() # Only exact configured trusted proxy may convey original IP.
-                own = [s for s in sessions if s['ip'] == ip]
-                if len({s['principal'] for s in own}) != 1:
-                    raise PermissionError('Current client IP does not match exactly one active PPP/HotSpot user')
-                principal = own[0]['principal']
-                ids = sorted(set(int(v) for v in values.get('option',[])))
-                policy = get_policy(principal)
-                if not policy['can_change']:
-                    raise PermissionError('No change permission')
-                # Non-changeable default memberships are retained while user may edit permitted options.
-                previous = selection_for(principal)
-                unchanged = set(previous) - set(policy['allowed'])
-                set_selection('user:'+principal,principal,sorted(unchanged|set(ids)),sessions)
-                return self.redirect('/')
+            if path in ('/toggle-group','/toggle','/select'):
+                # Legacy group/multi-list endpoint must not bypass a profile password.
+                return self.send_html(render('<p>این روش انتخاب دیگر فعال نیست.</p>'),403)
             if not self.admin_name():
                 return self.redirect('/login')
             actor = self.admin_name()
             if path == '/admin/group/save':
                 group_id = int(value('group_id')) if value('group_id') else None
-                group_id = save_group(value('name'), values.get('list_name', []), group_id)
+                group_id = save_group(value('name'), values.get('list_name', []), group_id,
+                                      require_password=value('require_password')=='1',
+                                      new_password=value('group_password'),
+                                      icon=value('icon','🌐'))
                 audit(actor, str(group_id), 'save_group', {'group_name':value('name')})
             elif path == '/admin/group/default':
                 group_id = int(value('group_id'))
