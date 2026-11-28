@@ -82,6 +82,44 @@ class WebTest(unittest.TestCase):
         self.assertNotIn('test-api-pw',html)
 
 
+    def test_unified_router_connection_and_copyable_routeros_bootstrap(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertEqual(html.count('id="router-connection-form"'),1)
+        self.assertNotIn('id="router-api-script"',html)
+        self.assertIn('اتصال MikroTik و ساخت کانفیگ REST API',html)
+        self.assertIn('data-generate-router-script',html)
+        self.assertIn('data-copy-router-script',html)
+        self.assertIn('name="port"',html)
+        self.assertIn('name="api_source"',html)
+        self.assertIn('name="api_role"',html)
+        script=self.opener.open(self.url+'/assets/admin.js',timeout=5).read().decode()
+        self.assertIn("document.getElementById('router-connection-form')",script)
+        self.assertIn("const host=val('host'),port=Number(val('port')),username=val('username')",script)
+        self.assertIn("const password=get('password').value",script)
+        self.assertIn('/ip service set $emsService port=',script)
+        self.assertIn('/certificate sign',script)
+        self.assertIn('rest-api',script)
+        self.assertIn('address='+source,script)
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        self.post('/admin/router',{'csrf':csrf,'host':'10.55.0.1','port':'9443',
+                'username':'ems-api','password':'secret-save-test','verify_tls':'0',
+                'api_group':'ems-rest-api','api_role':'write','api_source':'10.8.1.5/32'})
+        self.assertEqual(app.get_router_config(),('10.55.0.1',9443))
+        self.assertEqual(app.setting('router_api_group'),'ems-rest-api')
+        self.assertEqual(app.setting('router_api_policy'),'write')
+        self.assertEqual(app.setting('router_allow_source'),'10.8.1.5/32')
+        updated=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertIn('value="10.8.1.5/32"',updated)
+        self.assertIn('value="ems-rest-api"',updated)
+        self.assertNotIn('secret-save-test',updated)
+        # Saving without retyping the password preserves existing settings.
+        self.post('/admin/router',{'csrf':csrf,'host':'10.55.0.1','port':'8443',
+                'username':'ems-api','password':'','api_group':'ems-rest-api',
+                'api_role':'read','api_source':'10.8.1.5/32'})
+        self.assertEqual(app.setting('router_pass'),'secret-save-test')
+        self.assertEqual(app.setting('router_api_policy'),'read')
+
     def test_user_home_shows_active_route_and_allows_one_tap_switch(self):
         """VPN user sees the route page first; a fixed default stays selected."""
         with app.db() as cx:
