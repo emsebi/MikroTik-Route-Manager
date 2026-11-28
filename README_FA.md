@@ -4,6 +4,8 @@
 **GitHub:** https://github.com/emsebi/MikroTik-Route-Manager  
 **نقشه کامل توسعه:** [ROADMAP-FA.md](docs/ROADMAP-FA.md)
 
+**امضای پروژه:** EMS / EMSebi — Ebrahim Mamani. در نصب‌های تازه پیشوند `EMS` برای Address List پیش‌فرض و `ems-route-*` برای نام پیشنهادی API RouterOS استفاده می‌شود. نصب‌های قبلی با `RM-DEFAULT`، شناسه‌های کانتینر و رکوردهای `RouteMgr:` بدون تغییر باقی می‌مانند و با نسخه جدید سازگارند.
+
 **وضعیت نسخه:** پنل سبک مدیریت کاربران و گروه‌ها + قالب فارسی HotSpot. موتور VLESS/VMess، شناسایی DHCP و گزارش مصرف در برنامه توسعه قرار دارند و هنوز اجرا نشده‌اند.
 
 
@@ -11,7 +13,7 @@
 **وظیفه:** فقط افزودن/حذف IP نشست‌های فعال PPP/OpenVPN و HotSpot به/از Address Listهای انتخاب‌شده در RouterOS 7. هیچ Rule مربوط به Routing، Mangle، NAT یا PPP ساخته یا تغییر داده نمی‌شود.
 
 - یک کانتینر، یک فرایند Python، SQLite داخلی؛ بدون Redis، دیتابیس جداگانه، Nginx یا پکیج Python خارجی.
-- گروه‌های اولیه: `Default`، `VPN` و `Iran`. گزینه پیش‌فرض: `RM-DEFAULT`؛ در اولین اتصال کاربر، IP او در `RM-DEFAULT` ثبت می‌شود. هیچ Ruleای به این نام ساخته نمی‌شود و می‌توان آن را از پنل/CLI تغییر داد.
+- گروه‌های اولیه: `Default`، `VPN` و `Iran`. گزینه پیش‌فرض در نصب جدید: `EMS-DEFAULT`؛ در اولین اتصال کاربر، IP او در `EMS-DEFAULT` ثبت می‌شود. هیچ Ruleای به این نام ساخته نمی‌شود و می‌توان آن را از پنل/CLI تغییر داد.
 - هر **گروه/پروفایل** شامل یک یا چند Address List است. کاربر فقط **یک پروفایل فعال** انتخاب می‌کند؛ تمام Address Listهای قبلی که توسط پنل مدیریت شده‌اند با لیست‌های پروفایل جدید جایگزین می‌شوند. برای هر پروفایل می‌توان آیکن تعریف کرد؛ کنترل دسترسی فقط بر اساس نام کاربری VPN یا HotSpot است.
 - پیکربندی از رابط وب یا CLI داخل همان کانتینر. اتصال‌های کاربران بدون تغییر نام VPN برقرار می‌مانند.
 - تنظیمات و انتخاب‌ها در `/data/route-manager.sqlite3` نگهداری می‌شود؛ کانتینر روی دستگاه دیگر **تنظیمات قبلی را به‌صورت خودکار با خود نمی‌برد**.
@@ -36,7 +38,7 @@
 - پیشنهاد نام کاربران تعریف‌شده PPP و HotSpot از روتر.
 - کنار هر **کاربر آنلاین** دکمه «دسترسی» برای انتقال نام او به فرم گروه‌های مجاز.
 - بخش «ساخت اسکریپت یوزر API میکروتیک» برای تولید و کپی دستور `/user group add` و `/user add` با نقش مشاهده یا تغییر. رمز کاربر فقط در مرورگر وارد می‌شود، در دیتابیس پنل ثبت نمی‌شود.
-- گزارش درخواست‌های HTTP به‌صورت پیش‌فرض غیرفعال است؛ `MRM_ACCESS_LOG=true` برای عیب‌یابی قابل فعال‌شدن است. Docker log به دو فایل حداکثر ۱ مگابایتی محدود است.
+- گزارش درخواست‌های HTTP به‌صورت پیش‌فرض غیرفعال است؛ `EMS_ACCESS_LOG=true` برای عیب‌یابی قابل فعال‌شدن است. Docker log به دو فایل حداکثر ۱ مگابایتی محدود است.
 
 **احتیاط:** مجوز `write` در RouterOS فقط به Address List محدود نیست؛ برای حساب REST همیشه IP مبدأ مجاز مشخص کن.
 
@@ -44,7 +46,7 @@
 
 در «ساخت گروه جدید» نام گروه، آیکن اختیاری و یک یا چند **Address List** وارد کنید. با دکمه **+ افزودن Address List** سطر بعدی باز می‌شود. گروه‌ها رمز جداگانه ندارند.
 
-گروه‌های موجود از بخش «ویرایش یا حذف» قابل تغییرند. حذف و تغییر نام لیست‌های مدیریت‌شده فقط رکوردهای دارای Comment مالکیت `RouteMgr:` را هدف می‌گیرد، نه لیست‌های دستی یا Dynamic روی روتر.
+گروه‌های موجود از بخش «ویرایش یا حذف» قابل تغییرند. حذف و تغییر نام لیست‌های مدیریت‌شده فقط رکوردهای دارای Comment مالکیت `EMSebi:` را هدف می‌گیرد (و رکوردهای قدیمی `RouteMgr:` را هم برای سازگاری تشخیص می‌دهد)، نه لیست‌های دستی یا Dynamic روی روتر.
 
 ## دسترسی کاربران: ساخت، ویرایش و حذف
 
@@ -106,8 +108,8 @@ docker logs mikrotik-route-manager | grep 'FIRST START ADMIN LOGIN'
 یک کاربر اختصاصی برای API با منبع دسترسی محدود بسازید؛ به جای مقادیر نمونه، IP واقعی فرستنده درخواست و رمز قوی را بگذارید:
 
 ```routeros
-/user/group/add name=route-manager-policy policy=read,write,api,rest-api
-/user/add name=route-manager-api group=route-manager-policy password="CHANGE_TO_LONG_PASSWORD" address=SOURCE_IP/32
+/user/group/add name=ems-route-group policy=read,write,api,rest-api
+/user/add name=ems-route-api group=ems-route-group password="CHANGE_TO_LONG_PASSWORD" address=SOURCE_IP/32
 /ip/service/set www-ssl disabled=no certificate=EXISTING_TLS_CERT
 ```
 
@@ -121,7 +123,7 @@ docker logs mikrotik-route-manager | grep 'FIRST START ADMIN LOGIN'
 
 ```bash
 # تنظیم آدرس روتر و مشخصات API
-docker exec -it mikrotik-route-manager python /app/app.py configure --host 192.168.88.1 --user route-manager-api --password-prompt
+docker exec -it mikrotik-route-manager python /app/app.py configure --host 192.168.88.1 --user ems-route-api --password-prompt
 
 # تست اتصال REST به روتر
 docker exec mikrotik-route-manager python /app/app.py check
@@ -163,15 +165,15 @@ docker exec -it mikrotik-route-manager python /app/app.py reset-admin --user adm
 4. برای گزینه‌هایی که هنوز IP را ندارند `PUT /rest/ip/firewall/address-list` با بدنه‌هایی شبیه زیر می‌فرستد:
 
 ```json
-{"list":"VPN1","address":"10.8.0.10","comment":"RouteMgr:ppp:EMS1"}
+{"list":"VPN1","address":"10.8.0.10","comment":"EMSebi:ppp:EMS1"}
 ```
 
 و برای فهرست دوم یک رکورد دیگر با `list=IRAN2` می‌سازد. انتخاب چندگانه **جمع عضویت‌ها**ست، نه یک محدودیت انتخاب یکتا در هر گروه.
 
 - تغییر با کلیک پنل سریع اعمال می‌شود. بازبینی دوره‌ای هر ۳۰ ثانیه اتصال جدید، IP تغییرکرده و انتخاب ذخیره‌شده را همگام می‌کند.
-- حذف محدود به رکوردهای با مالکیت `RouteMgr:<principal>` و غیر Dynamic است. رکوردهای دستی یا Dynamic ساخته‌شده توسط PPP Profile/HotSpot را حذف نمی‌کند.
+- حذف محدود به رکوردهای با مالکیت `EMSebi:<principal>` (همچنین نسخه قدیمی `RouteMgr:<principal>`) و غیر Dynamic است. رکوردهای دستی یا Dynamic ساخته‌شده توسط PPP Profile/HotSpot را حذف نمی‌کند.
 - **اگر PPP Profile از قبل همان کاربر را به Address List دیگری می‌افزاید**، آن ورودی Dynamic همچنان باقی می‌ماند. برای مدیریت کامل انتخاب‌ها، عضویت‌های خودکار پروفایل را با سیاست فعلی خودتان هماهنگ کنید؛ وگرنه چند لیست ممکن است هم‌زمان Match شوند. پنل به Mangle دخالت نمی‌کند.
-- `RM-DEFAULT` پیش‌فرض، فقط یک Address List است: اگر در روتر برای آن Policy ننوشته باشید، به‌تنهایی مسیر اینترنت را تغییر نمی‌دهد.
+- `EMS-DEFAULT` پیش‌فرضِ نصب جدید، فقط یک Address List است: اگر در روتر برای آن Policy ننوشته باشید، به‌تنهایی مسیر اینترنت را تغییر نمی‌دهد.
 - پنل کاربران را تنها وقتی شناسایی می‌کند که IP مبدأ مرورگر واقعاً IP PPP/HotSpot آنلاین باشد. IP را از فرم ارسالی کاربر نمی‌پذیرد؛ پشت SNAT مشترک قابل‌اعتماد نیست.
 
 ## ۶) ساخت Image برای میکروتیک و انتقال از Docker/Portainer
