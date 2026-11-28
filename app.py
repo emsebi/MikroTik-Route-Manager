@@ -202,7 +202,7 @@ def get_router_config():
     return host, port
 
 
-def router_request(method, path, payload=None):
+def router_request(method, path, payload=None, timeout=8):
     router_user = setting('router_user')
     router_pass = setting('router_pass')
     if not router_user or not router_pass:
@@ -223,7 +223,7 @@ def router_request(method, path, payload=None):
     # Avoid environment-derived HTTPS proxies: source IP should stay the container's.
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=8) as res:
+        with opener.open(req, timeout=timeout) as res:
             raw = res.read(2_000_000)
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as exc:
@@ -1334,13 +1334,13 @@ a:hover{text-decoration:underline}
         if not router_error:
             try:
                 known_lists = sorted({str(x['list']) for x in (
-                    router_request('GET','ip/firewall/address-list') or []) if x.get('list')})[:400]
+                    router_request('GET','ip/firewall/address-list',timeout=1) or []) if x.get('list')})[:400]
             except Exception:
                 pass
             for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
                 try:
                     known_users[mode] = {str(x['name']) for x in (
-                        router_request('GET',endpoint) or []) if x.get('name')}
+                        router_request('GET',endpoint,timeout=1) or []) if x.get('name')}
                 except Exception:
                     pass
         with db() as cx:
