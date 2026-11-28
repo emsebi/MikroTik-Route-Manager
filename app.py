@@ -33,6 +33,7 @@ PORT = int(os.getenv('PORT', '8080'))
 ROUTER_CA_BUNDLE = os.getenv('MIKROTIK_CA_BUNDLE', '')
 COOKIE_SECURE = os.getenv('COOKIE_SECURE', 'false').lower() in ('1', 'true', 'yes')
 TRUSTED_PROXY_IPS = {x.strip() for x in os.getenv('TRUSTED_PROXY_IPS', '').split(',') if x.strip()}
+HOTSPOT_FRAME_ORIGINS = tuple(x.strip() for x in os.getenv('HOTSPOT_FRAME_ORIGINS','http://10.1.1.240').split(',') if re.fullmatch(r'https?://[a-zA-Z0-9.:-]+',x.strip()))
 SESSION_TTL = 8 * 3600
 DB_LOCK = threading.RLock()
 ROUTER_LOCK = threading.RLock()
@@ -796,6 +797,79 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_hotspot_widget(self, body, visible=False, status=200):
+        # Frameable ONLY in trusted HotSpot origin(s); ordinary pages remain DENY.
+        notification = ('<script>window.parent.postMessage({type:"mrm-hotspot-widget",'
+                        'visible:' + ('true' if visible else 'false')
+                        + ',height:document.documentElement.scrollHeight},"*");</script>')
+        page = ('''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>
+*{box-sizing:border-box}body{margin:0;background:transparent;color:#203958;font:14px/1.8 Tahoma,Arial,sans-serif}
+.heading{font-size:15px;font-weight:700;margin:0 0 13px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.profile{display:flex;align-items:center;gap:10px;min-height:76px;padding:12px;width:100%;border:1px solid #e1e7ef;border-radius:18px;background:#fff;color:#203958;font:inherit;text-align:right;cursor:pointer;box-shadow:0 5px 20px #20395806}
+.profile:hover{border-color:#9aafc9}.profile.active{border:2px solid #38a36e;background:#ecf9f2;padding:11px;cursor:default}
+.icon{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:13px;background:#eaf0f7;font-size:20px}
+.name{font-weight:700;font-size:13px;overflow-wrap:anywhere}.check{font-size:11px;color:#188052;margin-right:auto}
+form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
+@media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.profile{min-height:70px;padding:10px;gap:8px}.profile.active{padding:9px}.icon{flex-basis:36px;height:36px}.name{font-size:12px}}
+@media(max-width:360px){.grid{grid-template-columns:1fr}}
+</style></head><body>''' + body + notification + '</body></html>')
+        data = page.encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Referrer-Policy','no-referrer')
+        frames = ' '.join(HOTSPOT_FRAME_ORIGINS) if HOTSPOT_FRAME_ORIGINS else "'none'"
+        self.send_header('Content-Security-Policy',
+                         "default-src 'none'; style-src 'unsafe-inline'; "
+                         "script-src 'unsafe-inline'; form-action 'self'; "
+                         "base-uri 'none'; frame-ancestors " + frames)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def hotspot_widget(self):
+        ip = self.client_ip()
+        try:
+            sessions = active_sessions()
+            own = [s for s in sessions if s['ip'] == ip
+                   and s['principal'].startswith('hotspot:')]
+            if len({s['principal'] for s in own}) != 1:
+                return self.send_hotspot_widget('',False)
+            principal = own[0]['principal']
+            policy = get_policy(principal)
+            if not policy['can_change']:
+                return self.send_hotspot_widget('',False)
+            allowed = set(policy['allowed'])
+            groups = [g for g in all_groups() if g['options']
+                      and {o['id'] for o in g['options']}.issubset(allowed)]
+            if not groups:
+                return self.send_hotspot_widget('',False)
+            selected = set(selection_for(principal))
+            cards = []
+            for g in groups:
+                is_active = {o['id'] for o in g['options']} == selected
+                mark = '<span class="check">✓ فعال</span>' if is_active else ''
+                core = ('<span class="icon" aria-hidden="true">' + escape(g['icon'])
+                        + '</span><span class="name">' + escape(g['name']) + '</span>' + mark)
+                if is_active:
+                    cards.append('<div class="profile active" aria-current="true">' + core + '</div>')
+                else:
+                    cards.append('<form action="/hotspot/select" method="post">'
+                                 + self.csrf_field()
+                                 + '<input type="hidden" name="group_id" value="' + str(g['id']) + '">'
+                                 + '<button class="profile" type="submit">' + core + '</button></form>')
+            updated = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('updated')
+            success = '<div class="ok" role="status">✓ مسیر اینترنت تغییر کرد</div>' if updated == ['1'] else ''
+            body = ('<h2 class="heading">انتخاب مسیر اینترنت</h2>' + success
+                    + '<div class="grid">' + ''.join(cards) + '</div>')
+            return self.send_hotspot_widget(body,True)
+        except Exception:
+            # If REST is unavailable, do not break the MikroTik HotSpot status page.
+            return self.send_hotspot_widget('',False)
+
     def redirect(self, location, cookies=None):
         self.send_response(303)
         self.send_header('Location',location)
@@ -862,6 +936,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if path == '/hotspot/widget':
+                return self.hotspot_widget()
             if path == '/healthz':
                 return self.send_html('OK')
             if path == '/login':
@@ -898,6 +974,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
+            if path == '/hotspot/select':
+                sessions = active_sessions()
+                ip = self.client_ip()
+                own = [s for s in sessions if s['ip'] == ip
+                       and s['principal'].startswith('hotspot:')]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('No unique active HotSpot identity')
+                principal = own[0]['principal']
+                select_profile('hotspot:'+principal,principal,int(value('group_id')),
+                               '',sessions,ip)
+                return self.redirect('/hotspot/widget?updated=1')
             if path == '/select-profile':
                 sessions = active_sessions()
                 ip = self.client_ip()
