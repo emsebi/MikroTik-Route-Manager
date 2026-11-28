@@ -100,7 +100,7 @@ class WebTest(unittest.TestCase):
         self.assertIn('/ip service set $emsService port=',script)
         self.assertIn('/certificate sign',script)
         self.assertIn('rest-api',script)
-        self.assertIn('address='+source,script)
+        self.assertIn("address='+source",script)
         csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
         self.post('/admin/router',{'csrf':csrf,'host':'10.55.0.1','port':'9443',
                 'username':'ems-api','password':'secret-save-test','verify_tls':'0',
