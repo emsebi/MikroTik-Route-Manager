@@ -47,7 +47,7 @@ class WebTest(unittest.TestCase):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
         self.assertIn('نام کاربری API روتر',html)
-        self.assertIn('RM-DEFAULT',html)
+        self.assertIn('EMS-DEFAULT',html)
         csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
         self.post('/admin/router',{'csrf':csrf, 'host':'10.20.30.40','port':'443',
                                    'username':'route-manager-api','password':'test-api-pw','verify_tls':'1'})
