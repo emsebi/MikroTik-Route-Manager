@@ -1,0 +1,24 @@
+services:
+  route-manager:
+    build: .
+    image: mikrotik-route-manager:0.2
+    container_name: mikrotik-route-manager
+    restart: unless-stopped
+    environment:
+      # Only router IP/name is required here; connection credentials are set in web/CLI.
+      MIKROTIK_HOST: ${MIKROTIK_HOST:-192.168.88.1}
+    ports:
+      - "${PANEL_BIND:-127.0.0.1}:8088:8080"
+    volumes:
+      - route_manager_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 100
+    mem_limit: 128m
+volumes:
+  route_manager_data:
