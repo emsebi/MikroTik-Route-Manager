@@ -382,23 +382,70 @@ def set_selection(actor, principal, chosen_ids, sessions, privileged=False):
     return results
 
 
-def render(body, title='Route Manager', message=''):
-    notice = f'<div class="notice">{escape(message)}</div>' if message else ''
-    return f'''<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} - MikroTik Route Manager</title>
-    <style>body{{font-family:Tahoma,Arial,sans-serif;background:#f2f5f9;color:#1e293b;margin:0;line-height:1.65}}
-    main{{max-width:1050px;margin:24px auto;padding:0 14px}}h1{{font-size:23px}}h2{{font-size:17px}}h3{{font-size:14px;margin:14px 0 8px}}
-    .card{{background:#fff;border:1px solid #dee5ee;border-radius:14px;padding:17px;margin:13px 0;box-shadow:0 2px 7px #00000006}}
-    .muted{{color:#677489;font-size:13px}}.notice{{padding:12px;background:#fff4d5;border-radius:9px;margin:12px 0}}
-    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}}label{{display:block;padding:6px 0}}
+def render(body, title='انتخاب مسیر', message=''):
+    """Shared shell: user route selection is the home page; admin sign-in is secondary."""
+    notice = f'<div class="notice" role="status">{escape(message)}</div>' if message else ''
+    is_admin = title == 'مدیریت'
+    nav = '<a class="admin-link" href="/">بازگشت به انتخاب مسیر</a> · <a class="admin-link" href="/logout">خروج</a>' if is_admin else '<a class="admin-link" href="/login" aria-label="ورود مدیر">⚙ ورود مدیر</a>'
+    return f'''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>{escape(title)} | MikroTik Route Manager</title>
+    <style>
+    :root{{font-family:Tahoma,"Segoe UI",Arial,sans-serif;color:#17243d;background:#f3f6fb}}
+    *{{box-sizing:border-box}}
+    body{{margin:0;min-height:100vh;background:radial-gradient(ellipse at 8% 0%,#e7efff 0,transparent 35%),#f3f6fb;line-height:1.75}}
+    main{{max-width:{'1050' if is_admin else '760'}px;margin:0 auto;padding:24px 17px 40px}}
+    .topbar{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:26px;flex-wrap:wrap}}
+    .identity{{display:flex;align-items:center;gap:11px;direction:ltr}}
+    .logo{{display:grid;place-items:center;width:38px;height:38px;background:#245bd2;color:white;border-radius:12px;font-weight:800;font-family:Arial,sans-serif;font-size:14px}}
+    .brand{{font-size:14px;font-weight:750;color:#203652;letter-spacing:-.2px;direction:ltr}}
+    .admin-link{{font-size:12px;text-decoration:none;color:#71819b;padding:7px 10px;border:1px solid #dfe7f3;border-radius:9px;background:#fff}}
+    .admin-link:hover{{color:#245bd2;border-color:#a8c3f5}}
+    h1{{font-size:25px;line-height:1.5;margin:0 0 6px}}
+    h2{{font-size:16px;line-height:1.5;margin:0 0 12px}}
+    h3{{font-size:14px;margin:12px 0 8px}}
+    .card{{background:white;border:1px solid #e3eaf4;border-radius:18px;padding:21px;margin:14px 0;box-shadow:0 8px 30px #1d366a08}}
+    .hero{{padding:24px 26px;background:linear-gradient(120deg,#fff,#f9fbff);border-color:#dce6f5}}
+    .eyebrow{{color:#426caa;font-weight:700;font-size:12px;margin:0 0 7px}}
+    .muted{{color:#718098;font-size:13px}}
+    .notice{{padding:12px 15px;background:#e8f4fe;color:#245280;border-radius:11px;margin:14px 0;font-size:13px}}
+    .success-notice{{padding:12px 15px;background:#e7f7ef;border:1px solid #d1eddf;color:#14613c;border-radius:11px;margin:14px 0;font-size:13px}}
+    .warning-notice{{padding:12px 15px;background:#fff7eb;border:1px solid #f0e0c6;color:#815d24;border-radius:11px;margin:14px 0;font-size:13px}}
+    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:13px}}
+    .row{{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}}
+    .pill{{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:5px 12px;background:#eff3fa;color:#607089;font-size:12px}}
+    .live{{background:#e7f7ee;color:#187446}}
+    .route-group{{margin:24px 0 4px}}
+    .route-group h2{{margin:0 2px 10px;font-size:15px}}
+    .route-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}}
+    .route-form{{margin:0}}
+    .route-choice{{display:flex;align-items:center;gap:10px;justify-content:space-between;width:100%;min-height:80px;padding:15px;text-align:right;background:#fff;border:1px solid #dfe7f2;color:#263850;border-radius:14px;cursor:pointer;font:inherit;transition:border-color .15s,background .15s}}
+    .route-choice:hover:not(:disabled){{border-color:#7aa8e8;background:#f6faff}}
+    .route-choice:focus-visible{{outline:3px solid #acc7ff;outline-offset:2px}}
+    .route-choice.selected{{border:2px solid #2d9c69;background:#f2fcf6;padding:14px}}
+    .route-choice:disabled{{cursor:default;opacity:.72}}
+    .route-choice .name{{font-weight:700;font-size:14px;display:block}}
+    .route-choice .list-name{{color:#8795aa;font-size:11px;display:block;direction:ltr;text-align:right}}
+    .route-state{{font-size:11px;font-weight:700;white-space:nowrap;background:#f0f4fa;color:#667b98;padding:4px 9px;border-radius:20px}}
+    .selected .route-state{{color:#16834e;background:#d8f4e3}}
+    .active-path{{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}}
+    .active-item{{padding:7px 12px;border-radius:10px;background:#e5f7ed;color:#196a41;font-size:12px;font-weight:700}}
+    .empty-state{{padding:10px 0 6px;color:#79879b;font-size:14px}}
+    .footer-note{{font-size:11px;text-align:center;color:#9ba6b7;margin-top:27px}}
+    label{{display:block;padding:6px 0}}
     input[type=text],input[type=password],input[type=number],select{{box-sizing:border-box;padding:10px;border:1px solid #bcc7d4;border-radius:8px;width:100%;font-size:14px}}
     input[type=checkbox]{{margin:0 0 0 7px;width:17px;height:17px;vertical-align:middle}}
-    button{{border:0;border-radius:9px;padding:11px 19px;background:#2457ca;color:#fff;cursor:pointer;font-weight:bold}}
-    button.secondary{{background:#e9effb;color:#1e3c7c}}.pill{{background:#edf5ff;border-radius:16px;padding:3px 10px;font-size:12px}}
-    .row{{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}}
+    button:not(.route-choice){{border:0;border-radius:9px;padding:11px 19px;background:#2457ca;color:#fff;cursor:pointer;font-weight:bold}}
+    button.secondary{{background:#e9effb;color:#1e3c7c}}
     table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{text-align:right;padding:9px;border-bottom:1px solid #edf0f4}}
-    a{{color:#2457ca;text-decoration:none}}form.inline{{display:inline}}.danger{{color:#9f1239}}code{{direction:ltr;unicode-bidi:embed}}</style></head>
-    <body><main><div class="row"><h1>🌐 MikroTik Route Manager</h1><span class="muted"><a href="/">پنل کاربر</a> · <a href="/admin">مدیریت</a></span></div>{notice}{body}<p class="muted">فقط عضویت IP در Address List تغییر می‌کند؛ تنظیمات Mangle، Routing و NAT دست‌نخورده می‌ماند.</p></main></body></html>'''
-
+    a{{color:#2457ca;text-decoration:none}}form.inline{{display:inline}}.danger{{color:#9f1239}}code{{direction:ltr;unicode-bidi:embed}}
+    @media(max-width:540px){{main{{padding:17px 12px 30px}}.topbar{{margin-bottom:18px}}.hero{{padding:22px 18px}}h1{{font-size:22px}}.card{{padding:17px}}.route-grid{{grid-template-columns:1fr 1fr;gap:8px}}.route-choice{{min-height:82px;padding:11px;align-items:flex-start;flex-direction:column}}.route-choice.selected{{padding:10px}}.route-group{{margin-top:20px}}}}
+    @media(max-width:360px){{.route-grid{{grid-template-columns:1fr}}}}
+    </style></head><body><main>
+    <header class="topbar"><div class="identity"><span class="logo" aria-hidden="true">MR</span><span class="brand">MikroTik Route Manager</span></div><nav>{nav}</nav></header>
+    {notice}{body}<p class="footer-note">انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN</p>
+    </main></body></html>'''
 
 def checkboxes(opts, selected, allowed=None):
     allowed_set = set(allowed) if allowed is not None else None
@@ -528,6 +575,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
+            if path == '/toggle':
+                sessions = active_sessions()
+                ip = self.client_ip()
+                own = [s for s in sessions if s['ip'] == ip]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('Current IP is not a unique active VPN/HotSpot user')
+                principal = own[0]['principal']
+                option_id = int(value('option_id'))
+                valid_options = {o['id'] for o in all_options()}
+                if option_id not in valid_options:
+                    raise ValueError('Unknown route option')
+                policy = get_policy(principal)
+                if not policy['can_change'] or option_id not in policy['allowed']:
+                    raise PermissionError('Changing this route is not allowed')
+                selected = set(selection_for(principal))
+                if option_id in selected:
+                    selected.remove(option_id)
+                else:
+                    selected.add(option_id)
+                set_selection('user:'+principal, principal, sorted(selected), sessions)
+                return self.redirect('/?updated=1')
             if path == '/select':
                 sessions = active_sessions()
                 ip = self.client_ip() # Only exact configured trusted proxy may convey original IP.
@@ -686,28 +754,87 @@ a:hover{text-decoration:underline}
         self.send_html(page.replace('<!--LOGIN_ERROR-->', notice))
 
     def user_page(self):
-        sessions = active_sessions()
         ip = self.client_ip()
-        own = [s for s in sessions if s['ip']==ip]
-        identities = {s['principal'] for s in own}
-        if len(identities)!=1:
-            return self.send_html(render(f'<section class="card"><h2>شناسه VPN / HotSpot پیدا نشد</h2><p>IP مرورگر: <code>{escape(ip)}</code></p><p class="muted">پنل باید مستقیماً از IP همان کاربر قابل دسترسی باشد، نه پشت NAT یا Reverse Proxy.</p></section>'))
+        try:
+            sessions = active_sessions()
+        except Exception:
+            message = ('ارتباط با روتر برقرار نیست. لطفاً بعداً دوباره تلاش کنید. '
+                       'مدیر می‌تواند اتصال MikroTik را از بخش مدیریت بررسی کند.')
+            body = '<section class="card hero"><p class="eyebrow">انتخاب مسیر اینترنت</p><h1>انتخاب مسیر</h1>' \
+                   '<div class="warning-notice" role="status">' + message + '</div></section>'
+            return self.send_html(render(body))
+        own = [s for s in sessions if s['ip'] == ip]
+        if len({s['principal'] for s in own}) != 1:
+            body = ('<section class="card hero"><p class="eyebrow">انتخاب مسیر اینترنت</p>'
+                    '<h1>انتخاب مسیر</h1><p class="muted">برای مشاهده مسیرهای خود، ابتدا اتصال VPN یا HotSpot را برقرار کنید.</p>'
+                    '<div class="warning-notice">اتصال فعالی برای این دستگاه پیدا نشد.</div>'
+                    '<p class="muted">IP فعلی: <code>' + escape(ip) + '</code></p></section>')
+            return self.send_html(render(body))
         principal = own[0]['principal']
         selected = selection_for(principal)
-        sync_result = apply_for_principal(principal,sessions)
         policy = get_policy(principal)
-        opts = all_options()
-        fixed = [o for o in opts if o['id'] in selected and o['id'] not in policy['allowed']]
-        fixed_html = '<p class="muted">گزینه‌های ثابت: '+', '.join(escape(o['name']) for o in fixed)+'</p>' if fixed else ''
+        options = all_options()
+        try:
+            synced = apply_for_principal(principal, sessions)
+        except Exception:
+            body = ('<section class="card hero"><h1>انتخاب مسیر</h1>'
+                    '<p class="muted">کاربر: ' + escape(own[0]['name']) + '</p>'
+                    '<div class="warning-notice" role="status">امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. '
+                    'مسیر فعال فعلاً قابل تأیید نیست.</div></section>')
+            return self.send_html(render(body))
+        active = [o for o in options if o['id'] in selected]
+        active_html = ''.join('<span class="active-item">✓ ' + escape(o['name']) + '</span>' for o in active)
+        if not active_html:
+            active_html = '<span class="empty-state">هنوز مسیری انتخاب نشده است.</span>'
+        user_kind = escape(own[0]['kind'])
+        hero = ('<section class="card hero"><p class="eyebrow">مسیر اینترنت من</p>'
+                '<div class="row"><h1>انتخاب مسیر</h1><span class="pill live">● متصل</span></div>'
+                '<p class="muted">کاربر: <strong>' + escape(own[0]['name']) + '</strong> · '
+                + user_kind + ' · <code>' + escape(ip) + '</code></p>'
+                '<p class="eyebrow" style="margin-top:22px">مسیرهای فعال شما</p>'
+                '<div class="active-path">' + active_html + '</div></section>')
+        updated = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('updated', [])
+        message = '<div class="success-notice" role="status">✓ تغییر مسیر اعمال شد.</div>' if updated == ['1'] else ''
         if policy['can_change']:
-            control = f'<form action="/select" method="post">{self.csrf_field()}{checkboxes(opts,selected,policy["allowed"])}{fixed_html}<button>ذخیره تغییر مسیر</button></form>'
+            helper = '<p class="muted">برای فعال یا غیرفعال‌کردن هر مسیر، روی گزینه آن بزنید. تغییر بلافاصله اعمال می‌شود.</p>'
         else:
-            names = [o['name'] for o in opts if o['id'] in selected]
-            control = '<section class="card"><p>مسیر(های) فعال: '+escape('، '.join(names) if names else 'بدون انتخاب')+'</p><p class="muted">تغییر مسیر برای این حساب غیرفعال است.</p></section>'
-        warnings = sorted({x for r in sync_result for x in r['unmanaged_overlap']})
-        msg = ('هشدار: ورودی غیرمدیریتی یا Dynamic هم‌زمان در فهرست‌ها دیده شد: '+', '.join(warnings)) if warnings else ''
-        title = f'<section class="card"><div class="row"><b>{escape(own[0]["name"])}</b><span class="pill">{escape(own[0]["kind"])} · {escape(ip)}</span></div></section>'
-        self.send_html(render(title+control,'پنل کاربر',msg))
+            helper = '<div class="notice">تغییر مسیر برای این حساب توسط مدیر غیرفعال است.</div>'
+        sections = []
+        groups = {}
+        for option in options:
+            groups.setdefault(option['group_name'], []).append(option)
+        for group, items in groups.items():
+            buttons = []
+            for option in items:
+                is_active = option['id'] in selected
+                permitted = bool(policy['can_change'] and option['id'] in policy['allowed'])
+                state = 'فعال ✓' if is_active else ('قابل انتخاب' if permitted else 'غیرفعال')
+                classes = 'route-choice' + (' selected' if is_active else '')
+                option_id = int(option['id'])
+                if permitted:
+                    buttons.append(
+                        '<form class="route-form" action="/toggle" method="post">' + self.csrf_field()
+                        + f'<input type="hidden" name="option_id" value="{option_id}">'
+                        + f'<button type="submit" class="{classes}">'
+                        + '<span><span class="name">' + escape(option['name']) + '</span>'
+                        + '<span class="list-name">' + escape(option['list_name']) + '</span></span>'
+                        + '<span class="route-state">' + state + '</span></button></form>'
+                    )
+                else:
+                    buttons.append(
+                        f'<div class="{classes}" aria-disabled="true">'
+                        + '<span><span class="name">' + escape(option['name']) + '</span>'
+                        + '<span class="list-name">' + escape(option['list_name']) + '</span></span>'
+                        + '<span class="route-state">' + ('فعال ✓' if is_active else 'بدون مجوز') + '</span></div>'
+                    )
+            sections.append('<section class="route-group"><h2>' + escape(group) + '</h2>'
+                            + '<div class="route-grid">' + ''.join(buttons) + '</div></section>')
+        if not sections:
+            sections.append('<section class="card"><p>هنوز مسیری تعریف نشده است.</p></section>')
+        warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
+        warning_html = '<div class="warning-notice">تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.</div>' if warnings else ''
+        self.send_html(render(hero + message + helper + ''.join(sections) + warning_html))
+
 
     def admin_page(self):
         router_error = ''
