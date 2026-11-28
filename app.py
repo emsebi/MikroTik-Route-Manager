@@ -133,6 +133,12 @@ def init_db():
           id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL,
           target TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL);
         ''')
+        # Forward-compatible schema migration: preserve all existing groups and user choices.
+        group_columns = {r['name'] for r in cx.execute('PRAGMA table_info(groups)')}
+        if 'icon' not in group_columns:
+            cx.execute("ALTER TABLE groups ADD COLUMN icon TEXT NOT NULL DEFAULT '🌐'")
+        if 'password_hash' not in group_columns:
+            cx.execute("ALTER TABLE groups ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
         # Router endpoint may be supplied initially, everything else is configurable in the panel.
         initial = {
             'router_host': os.getenv('MIKROTIK_HOST','192.168.88.1'),
@@ -248,7 +254,7 @@ def all_options():
 
 def all_groups():
     with db() as cx:
-        groups = [dict(r) for r in cx.execute('SELECT id,name FROM groups ORDER BY id')]
+        groups = [dict(r) for r in cx.execute("SELECT id,name,icon,CASE WHEN password_hash!='' THEN 1 ELSE 0 END AS requires_password FROM groups ORDER BY id")]
         options = [dict(r) for r in cx.execute(
             'SELECT id,group_id,name,list_name,is_default FROM options ORDER BY group_id,id')]
     by_group = {}
@@ -279,7 +285,7 @@ def _remove_owned_address_list_records(removed_list_names):
     return deleted
 
 
-def save_group(name, list_names, group_id=None):
+def save_group(name, list_names, group_id=None, require_password=None, new_password='', icon=None):
     """Create/edit one selectable route profile containing one or more lists."""
     name = name.strip()
     lists = [x.strip() for x in list_names if x.strip()]
@@ -292,9 +298,29 @@ def save_group(name, list_names, group_id=None):
     with ROUTER_LOCK:
         with db() as cx:
             if group_id is not None:
-                row = cx.execute('SELECT id FROM groups WHERE id=?',(group_id,)).fetchone()
+                row = cx.execute('SELECT id,password_hash,icon FROM groups WHERE id=?',(group_id,)).fetchone()
                 if not row:
                     raise ValueError('Group does not exist')
+            else:
+                row = None
+            if require_password is None:
+                require_password = bool(row['password_hash']) if row else False
+            if icon is None:
+                icon = row['icon'] if row else '🌐'
+            icon = (icon or '🌐').strip()
+            if not 1 <= len(icon) <= 8 or '<' in icon or '>' in icon:
+                raise ValueError('Profile icon must be a short icon or emoji')
+            if len(new_password) > 256:
+                raise ValueError('Group password is too long')
+            if require_password:
+                if new_password:
+                    profile_hash = password_hash(new_password)
+                elif row and row['password_hash']:
+                    profile_hash = row['password_hash']
+                else:
+                    raise ValueError('Set a password when enabling password protection')
+            else:
+                profile_hash = ''
             collision = cx.execute('SELECT id FROM groups WHERE name=? AND id!=?',
                                    (name, group_id or -1)).fetchone()
             if collision:
@@ -315,9 +341,12 @@ def save_group(name, list_names, group_id=None):
             # Cleanup must happen before DB mutations: failed API leaves configuration intact.
             _remove_owned_address_list_records([r['list_name'] for r in removed_rows])
             if group_id is None:
-                group_id = cx.execute('INSERT INTO groups(name) VALUES(?)',(name,)).lastrowid
+                group_id = cx.execute(
+                    'INSERT INTO groups(name,icon,password_hash) VALUES(?,?,?)',
+                    (name,icon,profile_hash)).lastrowid
             else:
-                cx.execute('UPDATE groups SET name=? WHERE id=?',(name,group_id))
+                cx.execute('UPDATE groups SET name=?,icon=?,password_hash=? WHERE id=?',
+                           (name,icon,profile_hash,group_id))
             if removed_rows:
                 cx.executemany('DELETE FROM options WHERE id=?',
                                [(r['id'],) for r in removed_rows])
