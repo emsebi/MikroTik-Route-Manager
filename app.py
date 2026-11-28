@@ -468,6 +468,8 @@ def audit(actor, target, action, details):
     with db() as cx:
         cx.execute('INSERT INTO audit(ts,actor,target,action,details) VALUES(?,?,?,?,?)',
                    (int(time.time()), actor, target, action, json.dumps(details,ensure_ascii=False)))
+        # Cap audit history to avoid unbounded SQLite growth on flash-constrained devices.
+        cx.execute('DELETE FROM audit WHERE id <= (SELECT COALESCE(MAX(id),0) - 3000 FROM audit)')
 
 
 def authorize_profile(principal, group_id, password='', ip=''):
@@ -846,8 +848,9 @@ def checkboxes(opts, selected, allowed=None):
 class Handler(BaseHTTPRequestHandler):
     server_version = 'RouteManager/0.2'
     def log_message(self, format, *args):
-        # No logging of session cookies, credentials or form content.
-        print('%s %s' % (self.address_string(), format % args), flush=True)
+        # Opt-in access logs; do not persist every browser refresh on small routers.
+        if os.getenv('MRM_ACCESS_LOG','false').lower() in ('1','true','yes'):
+            print('%s %s' % (self.address_string(), format % args), flush=True)
 
     def send_html(self, body, status=200, cookies=None):
         data = body.encode()
