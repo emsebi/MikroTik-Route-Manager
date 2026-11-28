@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""MikroTik Route Manager: small self-service multi-address-list panel.
+Only Python standard library. RouterOS 7 HTTPS REST API backend.
+"""
+import argparse
+import base64
+import getpass
+import hashlib
+import hmac
+import html
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sqlite3
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from http import HTTPStatus
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(os.getenv('DATA_DIR', '/data'))
+DB_FILE = BASE / 'route-manager.sqlite3'
+HOST = os.getenv('BIND', '0.0.0.0')
+PORT = int(os.getenv('PORT', '8080'))
+ROUTER_CA_BUNDLE = os.getenv('MIKROTIK_CA_BUNDLE', '')
+COOKIE_SECURE = os.getenv('COOKIE_SECURE', 'false').lower() in ('1', 'true', 'yes')
+TRUSTED_PROXY_IPS = {x.strip() for x in os.getenv('TRUSTED_PROXY_IPS', '').split(',') if x.strip()}
+SESSION_TTL = 8 * 3600
+DB_LOCK = threading.RLock()
+ROUTER_LOCK = threading.RLock()
+VALID_LIST = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
+
+
+def escape(v):
+    return html.escape(str(v), quote=True)
+
+
+def bool_ros(value):
+    return str(value).lower() in ('true', 'yes', '1')
+
+
+def normalize_address(value):
+    try:
+        return str(ipaddress.ip_address(str(value).split('/')[0]))
+    except ValueError:
+        return ''
+
+
+def password_hash(password, salt=None):
+    salt = salt or os.urandom(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 320_000)
+    return salt.hex() + ':' + digest.hex()
+
+
+def verify_password(password, record):
+    try:
+        salt_hex, digest_hex = record.split(':')
+        candidate = password_hash(password, bytes.fromhex(salt_hex)).split(':')[1]
+        return hmac.compare_digest(candidate, digest_hex)
+    except Exception:
+        return False
+
+
+@contextmanager
+def db():
+    with DB_LOCK:
+        cx = sqlite3.connect(DB_FILE, timeout=10)
+        cx.row_factory = sqlite3.Row
+        cx.execute('PRAGMA foreign_keys=ON')
+        try:
+            yield cx
+            cx.commit()
+        finally:
+            cx.close()
+
+
+def setting(key, default=''):
+    with db() as cx:
+        row = cx.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone()
+    return row['value'] if row else default
+
+
+def save_settings(**values):
+    with db() as cx:
+        for key, val in values.items():
+            cx.execute('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                       (key, str(val)))
+
+
+def session_secret():
+    """No shared hard-coded secret or manual SESSION_SECRET needed."""
+    override = os.getenv('SESSION_SECRET', '')
+    if override:
+        if len(override) < 32 or 'REPLACE' in override.upper():
+            raise RuntimeError('SESSION_SECRET override must be at least 32 random characters')
+        return override.encode()
+    path = BASE / '.session-secret'
+    if not path.exists():
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, 'w') as f:
+                f.write(secrets.token_hex(32))
+    return path.read_text().strip().encode()
+
+
+def init_db():
+    BASE.mkdir(parents=True, exist_ok=True)
+    with db() as cx:
+        cx.executescript('''
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS options (
+          id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+          name TEXT NOT NULL, list_name TEXT NOT NULL UNIQUE, is_default INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS policies (
+          principal TEXT PRIMARY KEY, can_change INTEGER NOT NULL DEFAULT 0,
+          allowed TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS selections (
+          principal TEXT PRIMARY KEY, selected TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS audit (
+          id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL,
+          target TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL);
+        ''')
+        # Router endpoint may be supplied initially, everything else is configurable in the panel.
+        initial = {
+            'router_host': os.getenv('MIKROTIK_HOST','192.168.88.1'),
+            'router_port': os.getenv('MIKROTIK_PORT','443'),
+            'router_user': os.getenv('MIKROTIK_USERNAME',''),
+            'router_pass': os.getenv('MIKROTIK_PASSWORD',''),
+            'router_verify_tls': os.getenv('MIKROTIK_VERIFY_TLS','true').lower(),
+        }
+        for k, v in initial.items():
+            cx.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', (k, v))
+        if not cx.execute('SELECT 1 FROM admins').fetchone():
+            admin_name = os.getenv('ADMIN_USER','admin')
+            admin_password = os.getenv('ADMIN_PASSWORD','')
+            generated = False
+            if not admin_password:
+                admin_password = secrets.token_urlsafe(20)
+                generated = True
+            if len(admin_password)<12 or 'REPLACE' in admin_password.upper():
+                raise RuntimeError('ADMIN_PASSWORD override must be at least 12 characters')
+            cx.execute('INSERT INTO admins VALUES (?,?)', (admin_name,password_hash(admin_password)))
+            if generated:
+                print(f'FIRST START ADMIN LOGIN: username={admin_name} password={admin_password}',flush=True)
+                print('Change this temporary password from the administration page.',flush=True)
+        # New installations start with a real selectable default address list.
+        if not cx.execute('SELECT 1 FROM groups').fetchone():
+            cx.execute("INSERT INTO groups(name) VALUES('Default')")
+            cx.execute("INSERT INTO groups(name) VALUES('VPN')")
+            cx.execute("INSERT INTO groups(name) VALUES('Iran')")
+            default_group = cx.execute("SELECT id FROM groups WHERE name='Default'").fetchone()['id']
+            cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,1)',
+                       (default_group,'Default','RM-DEFAULT'))
+        # Migration from v0.1: retain configured defaults; seed one if none exists.
+        if not cx.execute('SELECT 1 FROM options WHERE is_default=1').fetchone():
+            row = cx.execute("SELECT id FROM groups WHERE name='Default'").fetchone()
+            if row:
+                group_id = row['id']
+            else:
+                group_id = cx.execute("INSERT INTO groups(name) VALUES('Default')").lastrowid
+            existing = cx.execute("SELECT id FROM options WHERE list_name='RM-DEFAULT'").fetchone()
+            if existing:
+                cx.execute('UPDATE options SET is_default=1 WHERE id=?',(existing['id'],))
+            else:
+                cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,1)',
+                           (group_id,'Default','RM-DEFAULT'))
+
+
+def get_router_config():
+    with db() as cx:
+        vals = dict((r['key'], r['value']) for r in cx.execute('SELECT * FROM settings'))
+    host = vals.get('router_host', '')
+    if not host or '/' in host or '://' in host or '@' in host or any(c.isspace() for c in host):
+        raise ValueError('Invalid router host')
+    port = int(vals.get('router_port', '443'))
+    if not 1 <= port <= 65535:
+        raise ValueError('Invalid RouterOS port')
+    return host, port
+
+
+def router_request(method, path, payload=None):
+    router_user = setting('router_user')
+    router_pass = setting('router_pass')
+    if not router_user or not router_pass:
+        raise RuntimeError('Set the RouterOS API username and password in Admin > MikroTik connection')
+    host, port = get_router_config()
+    # No forwarding of arbitrary external URLs: paths are fixed in code, host admin-only.
+    url = f'https://{host}:{port}/rest/{path}'
+    content = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(url, method=method, data=content)
+    req.add_header('Authorization', 'Basic ' + base64.b64encode(f'{router_user}:{router_pass}'.encode()).decode())
+    req.add_header('Accept', 'application/json')
+    if payload is not None:
+        req.add_header('Content-Type', 'application/json')
+    if setting('router_verify_tls','true').lower() in ('1','true','yes'):
+        context = ssl.create_default_context(cafile=ROUTER_CA_BUNDLE or None)
+    else:
+        context = ssl._create_unverified_context()
+    # Avoid environment-derived HTTPS proxies: source IP should stay the container's.
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=8) as res:
+            raw = res.read(2_000_000)
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(200).decode(errors='replace')
+        raise RuntimeError(f'RouterOS HTTP {exc.code}: {detail}') from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f'RouterOS connection failed: {exc}') from exc
+
+
+def active_sessions():
+    """Read active identities directly from router. Never trust usernames from browser."""
+    ppp = router_request('GET', 'ppp/active')
+    hotspot = router_request('GET', 'ip/hotspot/active')
+    sessions = []
+    for item in ppp or []:
+        ip = normalize_address(item.get('address', ''))
+        name = item.get('name', '')
+        if ip and name:
+            sessions.append({'principal':'ppp:'+name, 'ip':ip, 'name':name, 'kind':'OpenVPN / PPP'})
+    for item in hotspot or []:
+        ip = normalize_address(item.get('address', ''))
+        name = item.get('user') or item.get('name')
+        if ip and name:
+            sessions.append({'principal':'hotspot:'+name, 'ip':ip, 'name':name, 'kind':'HotSpot'})
+    return sessions
+
+
+def all_options():
+    with db() as cx:
+        return [dict(r) for r in cx.execute('''SELECT o.*,g.name group_name FROM options o JOIN groups g ON g.id=o.group_id ORDER BY g.id,o.id''')]
+
+
+def get_policy(principal):
+    with db() as cx:
+        row = cx.execute('SELECT * FROM policies WHERE principal=?', (principal,)).fetchone()
+    return {'can_change':bool(row['can_change']),'allowed':json.loads(row['allowed'])} if row else {'can_change':False,'allowed':[]}
+
+
+def selection_for(principal):
+    with db() as cx:
+        row = cx.execute('SELECT selected FROM selections WHERE principal=?', (principal,)).fetchone()
+        if row:
+            return json.loads(row['selected'])
+        # First encounter only. Empty list later is intentionally preserved.
+        defaults = [r['id'] for r in cx.execute('SELECT id FROM options WHERE is_default=1')]
+        cx.execute('INSERT OR IGNORE INTO selections(principal,selected) VALUES(?,?)',(principal,json.dumps(defaults)))
+        return defaults
+
+
+def audit(actor, target, action, details):
+    with db() as cx:
+        cx.execute('INSERT INTO audit(ts,actor,target,action,details) VALUES(?,?,?,?,?)',
+                   (int(time.time()), actor, target, action, json.dumps(details,ensure_ascii=False)))
+
+
+def reconcile_session(sess, selected):
+    """Only add/remove records with the exact app ownership comment.
+    Do not delete PPP-created dynamic or manually owned address-list entries.
+    """
+    ip = sess['ip']
+    principal = sess['principal']
+    opts = all_options()
+    chosen = {o['list_name'] for o in opts if o['id'] in selected}
+    managed_names = {o['list_name'] for o in opts}
+    marker = 'RouteMgr:' + principal
+    with ROUTER_LOCK:
+        entries = router_request('GET', 'ip/firewall/address-list') or []
+        matching = [e for e in entries if normalize_address(e.get('address','')) == ip and (e.get('list') in managed_names or e.get('comment') == marker)]
+        removed, added, conflicts = [], [], []
+        for entry in matching:
+            if entry.get('comment') == marker and entry['list'] not in chosen and not bool_ros(entry.get('dynamic','false')):
+                router_request('DELETE', 'ip/firewall/address-list/'+entry['.id'])
+                removed.append(entry['list'])
+        for name in chosen:
+            present = [e for e in matching if e['list'] == name and not (e.get('comment') == marker and name in removed)]
+            if not present:
+                router_request('PUT', 'ip/firewall/address-list', {'list':name,'address':ip,'comment':marker})
+                added.append(name)
+            elif any(e.get('comment') != marker for e in present):
+                conflicts.append(name)
+        # Overlapping entries from PPP or manual config will not be silently deleted.
+        for entry in matching:
+            if entry['list'] not in chosen and entry.get('comment') != marker:
+                conflicts.append(entry['list'])
+    return {'added':added,'removed':removed,'unmanaged_overlap':sorted(set(conflicts))}
+
+
+def apply_for_principal(principal, sessions):
+    chosen = selection_for(principal)
+    target = [s for s in sessions if s['principal'] == principal]
+    if not target:
+        return []
+    return [reconcile_session(s, chosen) for s in target]
+
+
+def reconcile_all():
+    """Periodically bootstrap defaults, reapply saved choices, and purge stale
+    records after disconnect/IP reassignment. Only app-owned records are purged.
+    """
+    opts = all_options()
+    if not opts:
+        return 0
+    sessions = active_sessions()
+    current = {(s['principal'],s['ip']) for s in sessions}
+    managed_names = {o['list_name'] for o in opts}
+    with ROUTER_LOCK:
+        records = router_request('GET', 'ip/firewall/address-list') or []
+        for e in records:
+            comment = e.get('comment','')
+            ip = normalize_address(e.get('address',''))
+            if (comment.startswith('RouteMgr:')
+                    and (comment[len('RouteMgr:'):], ip) not in current
+                    and not bool_ros(e.get('dynamic','false'))):
+                router_request('DELETE','ip/firewall/address-list/'+e['.id'])
+    for principal in sorted({s['principal'] for s in sessions}):
+        apply_for_principal(principal,sessions)
+    return len(sessions)
+
+
+def poll_loop():
+    while True:
+        try:
+            reconcile_all()
+        except Exception as exc:
+            print('Background sync warning:', str(exc), flush=True)
+        time.sleep(30)
+
+
+def set_selection(actor, principal, chosen_ids, sessions, privileged=False):
+    valid = {o['id'] for o in all_options()}
+    if not set(chosen_ids).issubset(valid):
+        raise ValueError('Unknown selection')
+    if not privileged:
+        policy = get_policy(principal)
+        if not policy['can_change'] or not set(chosen_ids).issubset(set(policy['allowed'])):
+            raise PermissionError('Selection not permitted')
+    # Apply to router first, persist choice only after successful change.
+    old = selection_for(principal)
+    # Reconcile based on desired selection before updating DB.
+    online = [s for s in sessions if s['principal'] == principal]
+    if not online:
+        raise ValueError('User is offline')
+    try:
+        results = [reconcile_session(s, chosen_ids) for s in online]
+    except Exception:
+        # Best-effort rollback if partial write occurred; don't persist bad state.
+        for s in online:
+            try: reconcile_session(s, old)
+            except Exception: pass
+        raise
+    with db() as cx:
+        cx.execute('INSERT INTO selections(principal,selected) VALUES(?,?) ON CONFLICT(principal) DO UPDATE SET selected=excluded.selected', (principal, json.dumps(sorted(chosen_ids))))
+    audit(actor, principal, 'set_selection', {'before':old,'after':chosen_ids,'sync':results})
+    return results
+
+
+def render(body, title='Route Manager', message=''):
+    notice = f'<div class="notice">{escape(message)}</div>' if message else ''
+    return f'''<!DOCTYPE html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} - MikroTik Route Manager</title>
+    <style>body{{font-family:Tahoma,Arial,sans-serif;background:#f2f5f9;color:#1e293b;margin:0;line-height:1.65}}
+    main{{max-width:1050px;margin:24px auto;padding:0 14px}}h1{{font-size:23px}}h2{{font-size:17px}}h3{{font-size:14px;margin:14px 0 8px}}
+    .card{{background:#fff;border:1px solid #dee5ee;border-radius:14px;padding:17px;margin:13px 0;box-shadow:0 2px 7px #00000006}}
+    .muted{{color:#677489;font-size:13px}}.notice{{padding:12px;background:#fff4d5;border-radius:9px;margin:12px 0}}
+    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}}label{{display:block;padding:6px 0}}
+    input[type=text],input[type=password],input[type=number],select{{box-sizing:border-box;padding:10px;border:1px solid #bcc7d4;border-radius:8px;width:100%;font-size:14px}}
+    input[type=checkbox]{{margin:0 0 0 7px;width:17px;height:17px;vertical-align:middle}}
+    button{{border:0;border-radius:9px;padding:11px 19px;background:#2457ca;color:#fff;cursor:pointer;font-weight:bold}}
+    button.secondary{{background:#e9effb;color:#1e3c7c}}.pill{{background:#edf5ff;border-radius:16px;padding:3px 10px;font-size:12px}}
+    .row{{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap}}
+    table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{text-align:right;padding:9px;border-bottom:1px solid #edf0f4}}
+    a{{color:#2457ca;text-decoration:none}}form.inline{{display:inline}}.danger{{color:#9f1239}}code{{direction:ltr;unicode-bidi:embed}}</style></head>
+    <body><main><div class="row"><h1>🌐 MikroTik Route Manager</h1><span class="muted"><a href="/">پنل کاربر</a> · <a href="/admin">مدیریت</a></span></div>{notice}{body}<p class="muted">فقط عضویت IP در Address List تغییر می‌کند؛ تنظیمات Mangle، Routing و NAT دست‌نخورده می‌ماند.</p></main></body></html>'''
+
+
+def checkboxes(opts, selected, allowed=None):
+    allowed_set = set(allowed) if allowed is not None else None
+    grouped = {}
+    for o in opts:
+        if allowed_set is None or o['id'] in allowed_set:
+            grouped.setdefault(o['group_name'], []).append(o)
+    if not grouped:
+        return '<p class="muted">هیچ گزینه قابل انتخابی برای این کاربر وجود ندارد.</p>'
+    blocks = []
+    for name, items in grouped.items():
+        lines = ''.join(f'<label><input type="checkbox" name="option" value="{o["id"]}" {"checked" if o["id"] in selected else ""}> {escape(o["name"])} <span class="muted">({escape(o["list_name"])})</span></label>' for o in items)
+        blocks.append(f'<section class="card"><h2>{escape(name)}</h2>{lines}</section>')
+    return '<div class="grid">' + ''.join(blocks) + '</div>'
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'RouteManager/0.2'
+    def log_message(self, format, *args):
+        # No logging of session cookies, credentials or form content.
+        print('%s %s' % (self.address_string(), format % args), flush=True)
+
+    def send_html(self, body, status=200, cookies=None):
+        data = body.encode()
+        self.send_response(status)
+        self.send_header('Content-Type','text/html; charset=utf-8')
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        if cookies:
+            self.send_header('Set-Cookie',cookies)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def redirect(self, location, cookies=None):
+        self.send_response(303)
+        self.send_header('Location',location)
+        if cookies:
+            self.send_header('Set-Cookie',cookies)
+        self.send_header('Content-Length','0')
+        self.end_headers()
+
+    def admin_name(self):
+        cookie = SimpleCookie()
+        try: cookie.load(self.headers.get('Cookie',''))
+        except Exception: return None
+        raw = cookie.get('rm_admin')
+        if not raw: return None
+        try:
+            data, sig = raw.value.rsplit('.', 1)
+            expected = hmac.new(self.server.cookie_key, data.encode(), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(sig, expected): return None
+            name, stamp = json.loads(base64.urlsafe_b64decode(data+'='*(-len(data)%4)))
+            if time.time()-int(stamp)>SESSION_TTL: return None
+            with db() as cx:
+                exists = cx.execute('SELECT 1 FROM admins WHERE username=?',(name,)).fetchone()
+            return name if exists else None
+        except Exception:
+            return None
+
+    def make_cookie(self, name):
+        data = base64.urlsafe_b64encode(json.dumps([name,int(time.time())]).encode()).decode().rstrip('=')
+        sig = hmac.new(self.server.cookie_key,data.encode(),hashlib.sha256).hexdigest()
+        flags = '; Secure' if COOKIE_SECURE else ''
+        return f'rm_admin={data}.{sig}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}{flags}'
+
+    def client_ip(self):
+        """Use X-Real-IP only from an explicitly trusted, correctly configured proxy.
+        The proxy MUST overwrite—not forward—client-provided X-Real-IP.
+        """
+        peer = self.client_address[0]
+        if peer in TRUSTED_PROXY_IPS:
+            claimed = self.headers.get('X-Real-IP','')
+            if claimed and normalize_address(claimed) == claimed:
+                return claimed
+            return '' # fail closed when a trusted proxy omits original IP
+        return peer
+
+    def csrf_token(self):
+        """Reusable per-session CSRF token for admin and source-IP-bound user forms."""
+        admin = self.admin_name()
+        identity = 'admin:'+admin if admin else 'user:'+self.client_ip()
+        return hmac.new(self.server.csrf_key, identity.encode(), hashlib.sha256).hexdigest()
+
+    def csrf_field(self):
+        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}">'
+
+    def do_GET(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            if path == '/healthz':
+                return self.send_html('OK')
+            if path == '/login':
+                return self.login_page()
+            if path == '/logout':
+                return self.redirect('/', 'rm_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+            if path.startswith('/admin'):
+                if not self.admin_name(): return self.redirect('/login')
+                return self.admin_page()
+            if path == '/':
+                return self.user_page()
+            self.send_html(render('<p>404</p>'),404)
+        except Exception as exc:
+            self.send_html(render('<section class="card"><h2>خطا در اتصال</h2><p>'+escape(exc)+'</p></section>'),503)
+
+    def read_form(self):
+        length = int(self.headers.get('Content-Length','0'))
+        if length <= 0 or length > 20_000:
+            raise ValueError('Invalid form length')
+        body = self.rfile.read(length).decode('utf-8')
+        return urllib.parse.parse_qs(body, keep_blank_values=True)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            values = self.read_form()
+            value = lambda key, default='': values.get(key,[default])[0]
+            if path == '/login':
+                username, password = value('username'), value('password')
+                with db() as cx:
+                    r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
+                if r and verify_password(password, r['password_hash']):
+                    return self.redirect('/admin', self.make_cookie(username))
+                return self.send_html(render('<div class="card">نام کاربری یا رمز نادرست است.</div>'),403)
+            if not hmac.compare_digest(value('csrf'), self.csrf_token()):
+                return self.send_html(render('<p>CSRF token invalid</p>'),403)
+            if path == '/select':
+                sessions = active_sessions()
+                ip = self.client_ip() # Only exact configured trusted proxy may convey original IP.
+                own = [s for s in sessions if s['ip'] == ip]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('Current client IP does not match exactly one active PPP/HotSpot user')
+                principal = own[0]['principal']
+                ids = sorted(set(int(v) for v in values.get('option',[])))
+                policy = get_policy(principal)
+                if not policy['can_change']:
+                    raise PermissionError('No change permission')
+                # Non-changeable default memberships are retained while user may edit permitted options.
+                previous = selection_for(principal)
+                unchanged = set(previous) - set(policy['allowed'])
+                set_selection('user:'+principal,principal,sorted(unchanged|set(ids)),sessions)
+                return self.redirect('/')
+            if not self.admin_name():
+                return self.redirect('/login')
+            actor = self.admin_name()
+            if path == '/admin/router':
+                host = value('host').strip()
+                port = int(value('port'))
+                if not (host and len(host)<254 and re.fullmatch(r'[a-zA-Z0-9.:-]+',host) and 1<=port<=65535):
+                    raise ValueError('Invalid router host/port')
+                updates = {'router_host':host,'router_port':str(port),
+                           'router_user':value('username').strip(),
+                           'router_verify_tls':'true' if value('verify_tls')=='1' else 'false'}
+                if not updates['router_user']:
+                    raise ValueError('RouterOS API username is required')
+                if value('password'):
+                    updates['router_pass'] = value('password')
+                save_settings(**updates)
+                audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+            elif path == '/admin/default':
+                list_name = value('default_list')
+                with db() as cx:
+                    option = cx.execute('SELECT id FROM options WHERE list_name=?',(list_name,)).fetchone()
+                    if not option:
+                        raise ValueError('Choose an existing address-list option')                    cx.execute('UPDATE options SET is_default=0')
+                    cx.execute('UPDATE options SET is_default=1 WHERE id=?',(option['id'],))
+                audit(actor,'defaults','change',{'list':list_name})
+            elif path == '/admin/change-password':
+                current, new = value('current'),value('new')
+                if len(new)<12:
+                    raise ValueError('New password must be at least 12 characters')
+                with db() as cx:
+                    row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(actor,)).fetchone()
+                    if not row or not verify_password(current,row['password_hash']):
+                        raise PermissionError('Current password is incorrect')
+                    cx.execute('UPDATE admins SET password_hash=? WHERE username=?',(password_hash(new),actor))
+                audit(actor,actor,'password_changed',{})
+                return self.redirect('/login','rm_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+            elif path == '/admin/group':
+                name = value('name').strip()
+                if not name or len(name)>70: raise ValueError('Invalid group name')
+                with db() as cx: cx.execute('INSERT INTO groups(name) VALUES(?)',(name,))
+                audit(actor,name,'add_group',{})
+            elif path == '/admin/option':
+                name, lst = value('name').strip(), value('list').strip()
+                if not name or len(name)>70 or not VALID_LIST.fullmatch(lst):
+                    raise ValueError('Invalid route option or address-list name')
+                with db() as cx:
+                    cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,?)',
+                              (int(value('group')),name,lst,1 if value('default')=='1' else 0))
+                audit(actor,lst,'add_option',{'default':value('default')=='1'})
+            elif path == '/admin/permission':
+                principal = value('principal').strip()
+                if not re.fullmatch(r'(ppp|hotspot):[^\s]{1,100}',principal): raise ValueError('Bad user identity')
+                ids = sorted(set(int(v) for v in values.get('allowed',[])))
+                if not set(ids).issubset({o['id'] for o in all_options()}): raise ValueError('Unknown option ID')
+                can_change = 1 if value('can_change')=='1' else 0
+                with db() as cx:
+                    cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?) ON CONFLICT(principal) DO UPDATE SET can_change=excluded.can_change,allowed=excluded.allowed',
+                              (principal,can_change,json.dumps(ids)))
+                audit(actor,principal,'set_policy',{'can_change':bool(can_change),'allowed':ids})
+            elif path == '/admin/selection':
+                principal = value('principal')
+                sessions = active_sessions()
+                ids = sorted(set(int(v) for v in values.get('option',[])))
+                set_selection(actor,principal,ids,sessions,privileged=True)
+            elif path == '/admin/sync':
+                sessions = active_sessions()
+                for principal in sorted({s['principal'] for s in sessions}):
+                    apply_for_principal(principal,sessions)
+                audit(actor,'online','sync_all',{'count':len(sessions)})
+            elif path == '/admin/new-admin':
+                name, pw = value('username').strip(), value('password')
+                if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or len(pw)<12:
+                    raise ValueError('Admin name invalid or password shorter than 12')
+                with db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
+                audit(actor,name,'new_admin',{})
+            else:
+                return self.send_html(render('Not found'),404)
+            self.redirect('/admin')
+        except Exception as exc:
+            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="/admin">بازگشت</a></p></section>'),400)
+
+    def login_page(self):
+        body = '''<section class="card" style="max-width:430px;margin:35px auto"><h2>ورود مدیر</h2>
+        <form method="post" action="/login"><label>نام کاربری<input name="username" required></label>
+        <label>رمز عبور<input type="password" name="password" required></label><button>ورود</button></form></section>'''
+        self.send_html(render(body,'ورود مدیر'))
+
+    def user_page(self):
+        sessions = active_sessions()
+        ip = self.client_ip()
+        own = [s for s in sessions if s['ip']==ip]
+        identities = {s['principal'] for s in own}
+        if len(identities)!=1:
+            return self.send_html(render(f'<section class="card"><h2>شناسه VPN / HotSpot پیدا نشد</h2><p>IP مرورگر: <code>{escape(ip)}</code></p><p class="muted">پنل باید مستقیماً از IP همان کاربر قابل دسترسی باشد، نه پشت NAT یا Reverse Proxy.</p></section>'))
+        principal = own[0]['principal']
+        selected = selection_for(principal)
+        sync_result = apply_for_principal(principal,sessions)
+        policy = get_policy(principal)
+        opts = all_options()
+        fixed = [o for o in opts if o['id'] in selected and o['id'] not in policy['allowed']]
+        fixed_html = '<p class="muted">گزینه‌های ثابت: '+', '.join(escape(o['name']) for o in fixed)+'</p>' if fixed else ''
+        if policy['can_change']:
+            control = f'<form action="/select" method="post">{self.csrf_field()}{checkboxes(opts,selected,policy["allowed"])}{fixed_html}<button>ذخیره تغییر مسیر</button></form>'
+        else:
+            names = [o['name'] for o in opts if o['id'] in selected]
+            control = '<section class="card"><p>مسیر(های) فعال: '+escape('، '.join(names) if names else 'بدون انتخاب')+'</p><p class="muted">تغییر مسیر برای این حساب غیرفعال است.</p></section>'
+        warnings = sorted({x for r in sync_result for x in r['unmanaged_overlap']})
+        msg = ('هشدار: ورودی غیرمدیریتی یا Dynamic هم‌زمان در فهرست‌ها دیده شد: '+', '.join(warnings)) if warnings else ''
+        title = f'<section class="card"><div class="row"><b>{escape(own[0]["name"])}</b><span class="pill">{escape(own[0]["kind"])} · {escape(ip)}</span></div></section>'
+        self.send_html(render(title+control,'پنل کاربر',msg))
+
+    def admin_page(self):
+        router_error = ''
+        try:
+            sessions = active_sessions()
+        except Exception as exc:
+            sessions = []
+            router_error = str(exc)
+        options = all_options()
+        with db() as cx:
+            groups = [dict(r) for r in cx.execute('SELECT * FROM groups ORDER BY id')]
+            policies = [dict(r) for r in cx.execute('SELECT * FROM policies ORDER BY principal')]
+            auditrows = [dict(r) for r in cx.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12')]
+        host,port = get_router_config()
+        router_user = setting('router_user')
+        tls_checked = setting('router_verify_tls','true').lower() in ('true','1','yes')
+        csrf = self.csrf_field()
+        testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
+        body = f'''<div class="row"><h2>مدیریت · {escape(self.admin_name())}</h2><a href="/logout">خروج</a></div>
+        <section class="card"><h2>اتصال MikroTik</h2><p class="muted">{testmsg}. فقط کانتینر به REST API روتر متصل می‌شود؛ رمز به مرورگر کاربران ارسال نمی‌شود.</p>
+        <form method="post" action="/admin/router">{csrf}<div class="grid"><label>IP یا DNS روتر<input name="host" value="{escape(host)}" required></label>
+        <label>پورت HTTPS REST<input type="number" min="1" max="65535" name="port" value="{port}" required></label>
+        <label>نام کاربری API روتر<input name="username" value="{escape(router_user)}" required></label>
+        <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
+        <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> اعتبارسنجی گواهی HTTPS (برای محیط عملیاتی روشن)</label>
+        <button>ذخیره اتصال روتر</button></form></section>
+        <div class="grid"><section class="card"><h2>گروه جدید</h2><form method="post" action="/admin/group">{csrf}<label>عنوان گروه<input name="name" placeholder="مثلاً VPN / Iran / WAN" required></label><button>ساخت گروه</button></form></section>
+        <section class="card"><h2>گزینه Address List</h2><form method="post" action="/admin/option">{csrf}<label>گروه<select name="group">'''
+        body += ''.join(f'<option value="{g["id"]}">{escape(g["name"])}</option>' for g in groups)
+        body += '''</select></label><label>عنوان نمایشی<input name="name" placeholder="آلمان" required></label><label>نام واقعی Address List<input name="list" placeholder="Route-Germany" required></label>
+        <label><input name="default" type="checkbox" value="1"> فعال به‌صورت پیش‌فرض برای کاربر جدید</label><button>افزودن گزینه</button></form></section></div>'''
+        body += f'<section class="card"><h2>Address List پیش‌فرض برای کاربر جدید</h2><form method="post" action="/admin/default">{csrf}<select name="default_list">'
+        body += ''.join(f'<option value="{escape(o["list_name"])}" {"selected" if o["is_default"] else ""}>{escape(o["group_name"])} / {escape(o["name"])} — {escape(o["list_name"])}</option>' for o in options)
+        body += '</select><button>ذخیره پیش‌فرض</button></form><p class="muted">فقط روی کاربرانی که هنوز انتخاب ذخیره‌شده ندارند اعمال می‌شود.</p></section>'
+        body += '<section class="card"><h2>گزینه‌های تعریف‌شده</h2><p class="muted">'+(' · '.join(f'{escape(o["group_name"])} / {escape(o["name"])} → <code>{escape(o["list_name"])}</code>{" (پیش‌فرض)" if o["is_default"] else ""}' for o in options) if options else 'هنوز گزینه‌ای تعریف نشده است.')+'</p></section>'
+        body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len(sessions)})</h2><form method="post" action="/admin/sync">{csrf}<button class="secondary">اعمال تنظیمات همه کاربران آنلاین</button></form></div></section>'
+        for sess in sessions:
+            principal = sess['principal']
+            pol = get_policy(principal)
+            selected = selection_for(principal)
+            body += f'<section class="card"><div class="row"><h2>{escape(principal)}</h2><span class="pill">{escape(sess["ip"])} · {escape(sess["kind"])}</span></div><div class="grid">'
+            body += f'<form method="post" action="/admin/permission">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><h3>مجوزهای کاربر</h3><label><input type="checkbox" name="can_change" value="1" {"checked" if pol["can_change"] else ""}> اجازه تغییر مسیر</label>'
+            for o in options:
+                body += f'<label><input type="checkbox" name="allowed" value="{o["id"]}" {"checked" if o["id"] in pol["allowed"] else ""}> {escape(o["group_name"])} / {escape(o["name"])}</label>'
+            body += '<button class="secondary">ذخیره مجوز</button></form>'
+            body += f'<form method="post" action="/admin/selection">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><h3>تغییر مسیر توسط مدیر</h3>'
+            for o in options:
+                body += f'<label><input type="checkbox" name="option" value="{o["id"]}" {"checked" if o["id"] in selected else ""}> {escape(o["group_name"])} / {escape(o["name"])}</label>'
+            body += '<button>اعمال مسیر کاربر</button></form></div></section>'
+        body += f'<div class="grid"><section class="card"><h2>مجوز کاربر آفلاین</h2><form method="post" action="/admin/permission">{csrf}<label>شناسه کامل<input name="principal" placeholder="ppp:EMS1 یا hotspot:User1" required></label><label><input name="can_change" type="checkbox" value="1"> اجازه تغییر</label>'
+        for o in options:
+            body += f'<label><input type="checkbox" name="allowed" value="{o["id"]}"> {escape(o["group_name"])} / {escape(o["name"])}</label>'
+        body += f'<button>ذخیره مجوز</button></form></section><section class="card"><h2>مدیر جدید</h2><form method="post" action="/admin/new-admin">{csrf}<label>نام کاربری<input name="username" required></label><label>رمز قوی (حداقل ۱۲ کاراکتر)<input type="password" name="password" required></label><button>ایجاد مدیر</button></form></section></div>'
+        body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" minlength="12" required></label><button>تغییر رمز</button></form></section>'
+        body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
+        for r in auditrows:
+            body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
+        body += '</table></section>'
+        if policies:
+            body += '<section class="card"><h2>مجوزهای ثبت‌شده</h2>'+''.join(f'<p>{escape(p["principal"])} · {"مجاز" if p["can_change"] else "محدود"}</p>' for p in policies)+'</section>'
+        self.send_html(render(body,'مدیریت'))
+
+
+def run():
+    init_db()
+    server = ThreadingHTTPServer((HOST,PORT),Handler)
+    server.cookie_key = session_secret()
+    server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
+    print(f'Route Manager listening on {HOST}:{PORT}',flush=True)
+    threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
+    server.serve_forever()
+
+def option_ids_from_lists(names):
+    mapping = {o['list_name']:o['id'] for o in all_options()}
+    unknown = sorted(set(names)-mapping.keys())
+    if unknown:
+        raise ValueError('Unknown Address List option(s): '+', '.join(unknown))
+    return sorted(set(mapping[x] for x in names))
+
+
+def parse_lists(value):
+    return [x.strip() for x in value.split(',') if x.strip()]
+
+
+def cli(argv):
+    parser = argparse.ArgumentParser(description='MikroTik Route Manager, web + single-container CLI')
+    sub = parser.add_subparsers(dest='command',required=True)
+    cfg = sub.add_parser('configure',help='Set router connection, securely prompt for password')
+    cfg.add_argument('--host')
+    cfg.add_argument('--port',type=int)
+    cfg.add_argument('--user')
+    cfg.add_argument('--password-prompt',action='store_true')
+    cfg.add_argument('--tls-verify',choices=['yes','no'])
+    sub.add_parser('show',help='Show configuration without secrets')
+    reset = sub.add_parser('reset-admin',help='Reset a local admin password from container console')
+    reset.add_argument('--user',default='admin')
+    reset.add_argument('--password-prompt',action='store_true',required=True)
+    d = sub.add_parser('set-default',help='Set default address list for new users')
+    d.add_argument('--list',required=True)
+    a = sub.add_parser('add-option',help='Add selectable Address List')
+    a.add_argument('--group',required=True)
+    a.add_argument('--name',required=True)
+    a.add_argument('--list',required=True)
+    a.add_argument('--default',action='store_true')
+    permit = sub.add_parser('permit',help='Set permissions for PPP or HotSpot principal')
+    permit.add_argument('--user',required=True)
+    permit.add_argument('--can-change',choices=['yes','no'],required=True)
+    permit.add_argument('--lists',default='')
+    choose = sub.add_parser('select',help='Set memberships of an online user')
+    choose.add_argument('--user',required=True)
+    choose.add_argument('--lists',default='')
+    sub.add_parser('sync',help='Sync active PPP and HotSpot sessions now')
+    sub.add_parser('check',help='Check RouterOS REST connectivity')
+    args = parser.parse_args(argv)
+    init_db()
+    if args.command=='configure':
+        settings = {}
+        if args.host:
+            if not re.fullmatch(r'[a-zA-Z0-9.:-]{1,253}',args.host):
+                parser.error('invalid host')
+            settings['router_host']=args.host
+        if args.port is not None:
+            if not 1<=args.port<=65535: parser.error('port must be 1-65535')
+            settings['router_port']=str(args.port)
+        if args.user is not None: settings['router_user']=args.user
+        if args.password_prompt:
+            pw = getpass.getpass('RouterOS API password: ')
+            if not pw: parser.error('empty password')
+            settings['router_pass']=pw
+        if args.tls_verify:
+            settings['router_verify_tls']='true' if args.tls_verify=='yes' else 'false'
+        save_settings(**settings)
+        print('Router configuration saved. Run check to test connection.')
+    elif args.command=='reset-admin':
+        pw=getpass.getpass('New local administrator password (min 12 chars): ')
+        if len(pw)<12: parser.error('password too short')
+        with db() as cx:
+            row=cx.execute('SELECT 1 FROM admins WHERE username=?',(args.user,)).fetchone()
+            if not row: parser.error('administrator does not exist')
+            cx.execute('UPDATE admins SET password_hash=? WHERE username=?',(password_hash(pw),args.user))
+        print('Password updated for',args.user)
+    elif args.command=='show':
+        host,port=get_router_config()
+        print(f'Router: {host}:{port}; user: {setting("router_user") or "NOT SET"}; API password: {"SET" if setting("router_pass") else "NOT SET"}; TLS verify: {setting("router_verify_tls")}')
+        print('Defaults:',','.join(o['list_name'] for o in all_options() if o['is_default']))
+    elif args.command=='set-default':
+        if not VALID_LIST.fullmatch(args.list): parser.error('invalid list')
+        with db() as cx:
+            row = cx.execute('SELECT id FROM options WHERE list_name=?',(args.list,)).fetchone()
+            if not row: parser.error('first create this address list option')
+            cx.execute('UPDATE options SET is_default=0')
+            cx.execute('UPDATE options SET is_default=1 WHERE id=?',(row['id'],))
+        print('Default for NEW users:',args.list)
+    elif args.command=='add-option':
+        if not args.name.strip() or not VALID_LIST.fullmatch(args.list): parser.error('invalid name or list')
+        with db() as cx:
+            row = cx.execute('SELECT id FROM groups WHERE name=?',(args.group,)).fetchone()
+            if row: gid=row['id']
+            else:
+                gid = cx.execute('INSERT INTO groups(name) VALUES(?)',(args.group,)).lastrowid
+            cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,?)',
+                       (gid,args.name,args.list,int(args.default)))
+        print('Option created:',args.group,args.name,args.list)
+    elif args.command=='permit':
+        if not re.fullmatch(r'(ppp|hotspot):[^\s]{1,100}',args.user): parser.error('invalid user identifier')
+        ids = option_ids_from_lists(parse_lists(args.lists))
+        with db() as cx:
+            cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?) ON CONFLICT(principal) DO UPDATE SET can_change=excluded.can_change,allowed=excluded.allowed',
+                       (args.user,int(args.can_change=='yes'),json.dumps(ids)))
+        audit('cli',args.user,'permit',{'allowed':ids,'can_change':args.can_change})
+        print('Saved permissions for',args.user)
+    elif args.command=='select':
+        ids=option_ids_from_lists(parse_lists(args.lists))
+        result=set_selection('cli',args.user,ids,active_sessions(),privileged=True)
+        print(json.dumps(result,ensure_ascii=False))
+    elif args.command=='sync':
+        print('Synced sessions:',reconcile_all())
+    elif args.command=='check':
+        print('RouterOS PPP active:',len(router_request('GET','ppp/active') or []))
+        print('RouterOS HotSpot active:',len(router_request('GET','ip/hotspot/active') or []))
+        print('REST API connection works')
+
+
+if __name__=='__main__':
+    import sys
+    if len(sys.argv)==1 or sys.argv[1]=='serve':
+        run()
+    else:
+        cli(sys.argv[1:])
