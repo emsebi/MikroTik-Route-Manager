@@ -75,7 +75,7 @@ class WebTest(unittest.TestCase):
                                return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
             page = self.opener.open(self.url+'/',timeout=5).read().decode()
             self.assertIn('انتخاب مسیر',page)
-            self.assertIn('پروفایل فعلی شما',page)
+            self.assertIn('پروفایل‌های شما',page)
             self.assertIn('RM-DEFAULT',page)
             self.assertIn('VPN1',page)
             self.assertIn('action="/select-profile"',page)
@@ -84,7 +84,7 @@ class WebTest(unittest.TestCase):
 
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
             saved = self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
-            self.assertIn('پروفایل با موفقیت تغییر کرد',saved)
+            self.assertIn('پروفایل تغییر کرد',saved)
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'VPN1'})
@@ -92,6 +92,37 @@ class WebTest(unittest.TestCase):
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'VPN1'})
+
+    def test_compact_profile_cards_and_highlight_active_on_mobile(self):
+        gid=app.save_group('Germany',['GER-LIST'],icon='🇩🇪')
+        app.save_user_groups('ppp:TEST',[gid])
+        sessions=[{'principal':'ppp:TEST','ip':'127.0.0.1','name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), \
+             mock.patch.object(app,'reconcile_session',return_value={
+                 'added':[],'removed':[],'unmanaged_overlap':[]}):
+            page=self.opener.open(self.url+'/',timeout=5).read().decode()
+            self.assertIn('class="profile-grid"',page)
+            self.assertIn('class="profile-tile',page)
+            self.assertIn('aria-current="true"',page)
+            self.assertIn('🇩🇪',page)
+            self.assertIn('class="user-summary"',page)
+            self.assertIn('IP <code>127.0.0.1</code>',page)
+            self.assertIn('repeat(2,minmax(0,1fr))',page)
+            self.assertNotIn('list-name',page)
+            self.assertNotIn('🔑 ورود با رمز',page)
+
+    def test_admin_online_sessions_are_compact_by_username(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        sessions=[
+           {'principal':'ppp:TEST','ip':'100.100.1.96','name':'TEST','kind':'OpenVPN / PPP'},
+           {'principal':'ppp:TEST','ip':'100.100.1.97','name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions):
+            page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('کاربران آنلاین (1)',page)
+            self.assertIn('2 اتصال',page)
+            self.assertIn('100.100.1.96',page)
+            self.assertIn('100.100.1.97',page)
+            self.assertEqual(page.count('class="online-user"'),1)
 
     def test_unlisted_vpn_user_cannot_switch_until_admin_grants_group(self):
         gid = app.save_group('Germany',['GER-1'],icon='🇩🇪')
@@ -113,7 +144,7 @@ class WebTest(unittest.TestCase):
             page=self.opener.open(self.url+'/',timeout=5).read().decode()
             self.assertIn('action="/select-profile"',page)
             saved=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
-            self.assertIn('پروفایل با موفقیت تغییر کرد',saved)
+            self.assertIn('پروفایل تغییر کرد',saved)
             selected={o['list_name'] for o in app.all_options()
                       if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(selected,{'GER-1'})
