@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MikroTik Route Manager: small self-service multi-address-list panel.
+"""EMSebi Route Manager: small self-service multi-address-list panel.
 Only Python standard library. RouterOS 7 HTTPS REST API backend.
 """
 import argparse
@@ -174,7 +174,7 @@ def init_db():
             cx.execute("INSERT INTO groups(name) VALUES('Iran')")
             default_group = cx.execute("SELECT id FROM groups WHERE name='Default'").fetchone()['id']
             cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,1)',
-                       (default_group,'Default','RM-DEFAULT'))
+                       (default_group,'Default','EMS-DEFAULT'))
         # Migration from v0.1: retain configured defaults; seed one if none exists.
         if not cx.execute('SELECT 1 FROM options WHERE is_default=1').fetchone():
             row = cx.execute("SELECT id FROM groups WHERE name='Default'").fetchone()
@@ -182,12 +182,12 @@ def init_db():
                 group_id = row['id']
             else:
                 group_id = cx.execute("INSERT INTO groups(name) VALUES('Default')").lastrowid
-            existing = cx.execute("SELECT id FROM options WHERE list_name='RM-DEFAULT'").fetchone()
+            existing = cx.execute("SELECT id FROM options WHERE list_name IN ('EMS-DEFAULT','RM-DEFAULT') ORDER BY CASE WHEN list_name='EMS-DEFAULT' THEN 0 ELSE 1 END LIMIT 1").fetchone()
             if existing:
                 cx.execute('UPDATE options SET is_default=1 WHERE id=?',(existing['id'],))
             else:
                 cx.execute('INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,1)',
-                           (group_id,'Default','RM-DEFAULT'))
+                           (group_id,'Default','EMS-DEFAULT'))
 
 
 def get_router_config():
@@ -618,7 +618,7 @@ def render(body, title='انتخاب مسیر', message=''):
     return f'''<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
-    <title>{escape(title)} | MikroTik Route Manager</title>
+    <title>{escape(title)} | EMSebi Route Manager</title>
     <style>
     :root{{font-family:Tahoma,"Segoe UI",Arial,sans-serif;color:#17243d;background:#f3f6fb}}
     *{{box-sizing:border-box}}
@@ -725,7 +725,7 @@ def render(body, title='انتخاب مسیر', message=''):
     @media(max-width:540px){{main{{padding:17px 12px 30px}}.topbar{{margin-bottom:18px}}.hero{{padding:22px 18px}}h1{{font-size:22px}}.card{{padding:17px}}.route-grid{{grid-template-columns:1fr 1fr;gap:8px}}.route-choice{{min-height:82px;padding:11px;align-items:flex-start;flex-direction:column}}.route-choice.selected{{padding:10px}}.route-group{{margin-top:20px}}}}
     @media(max-width:360px){{.route-grid{{grid-template-columns:1fr}}}}
     </style></head><body><main>
-    <header class="topbar"><div class="identity"><span class="logo" aria-hidden="true">MR</span><span class="brand">MikroTik Route Manager</span></div><nav>{nav}</nav></header>
+    <header class="topbar"><div class="identity"><span class="logo" aria-hidden="true">EMS</span><span class="brand">EMSebi Route Manager</span></div><nav>{nav}</nav></header>
     {notice}{body}<p class="footer-note">انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN</p>
     {script_tag}</main></body></html>'''
 
@@ -849,10 +849,10 @@ def checkboxes(opts, selected, allowed=None):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'RouteManager/0.2'
+    server_version = 'EMSebiRouteManager/0.2'
     def log_message(self, format, *args):
         # Opt-in access logs; do not persist every browser refresh on small routers.
-        if os.getenv('MRM_ACCESS_LOG','false').lower() in ('1','true','yes'):
+        if os.getenv('EMS_ACCESS_LOG',os.getenv('MRM_ACCESS_LOG','false')).lower() in ('1','true','yes'):
             print('%s %s' % (self.address_string(), format % args), flush=True)
 
     def send_html(self, body, status=200, cookies=None):
@@ -1193,7 +1193,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>ورود مدیریت | MikroTik Route Manager</title>
+<title>ورود مدیریت | EMSebi Route Manager</title>
 <style>
 :root{font-family:Tahoma,"Segoe UI",Arial,sans-serif;color:#17243d;background:#f3f6fb}
 *{box-sizing:border-box}
@@ -1225,7 +1225,7 @@ a:hover{text-decoration:underline}
 </head>
 <body>
 <main class="shell">
-<div class="brand"><div class="logo" aria-hidden="true">MR</div><span class="brand-name">MikroTik Route Manager</span></div>
+<div class="brand"><div class="logo" aria-hidden="true">EMS</div><span class="brand-name">EMSebi Route Manager</span></div>
 <section class="card" aria-labelledby="login-title">
 <p class="eyebrow">پنل مدیریت</p>
 <h1 id="login-title">ورود به حساب</h1>
@@ -1238,7 +1238,7 @@ a:hover{text-decoration:underline}
 </form>
 <div class="footer"><span>فقط مدیریت Address List</span><a href="/">پنل انتخاب مسیر کاربران</a></div>
 </section>
-<p class="caption">MikroTik Route Manager · Standalone</p>
+<p class="caption">EMSebi · Ebrahim Mamani</p>
 </main>
 </body></html>'''
         self.send_html(page.replace('<!--LOGIN_ERROR-->', notice))
@@ -1463,8 +1463,8 @@ a:hover{text-decoration:underline}
         <p class="muted">گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.</p>
         <form id="router-api-script" autocomplete="off">
         <div class="grid">
-          <label>نام گروه در روتر<input name="api_group" value="mrm-rest" maxlength="40" required></label>
-          <label>نام کاربر در روتر<input name="api_user" value="mrm-api" maxlength="40" required></label>
+          <label>نام گروه در روتر<input name="api_group" value="ems-route-group" maxlength="40" required></label>
+          <label>نام کاربر در روتر<input name="api_user" value="ems-route-api" maxlength="40" required></label>
           <label>رمز کاربر<input name="api_password" type="password" autocomplete="new-password" required></label>
           <label>نوع دسترسی<select name="api_role"><option value="read">فقط مشاهده</option>
               <option value="write" selected>مدیریت Address List (دسترسی Write در RouterOS)</option></select></label>
@@ -1516,7 +1516,7 @@ def run():
     server = ThreadingHTTPServer((HOST,PORT),Handler)
     server.cookie_key = session_secret()
     server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
-    print(f'Route Manager listening on {HOST}:{PORT}',flush=True)
+    print(f'EMSebi Route Manager listening on {HOST}:{PORT}',flush=True)
     threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
     server.serve_forever()
 
@@ -1533,7 +1533,7 @@ def parse_lists(value):
 
 
 def cli(argv):
-    parser = argparse.ArgumentParser(description='MikroTik Route Manager, web + single-container CLI')
+    parser = argparse.ArgumentParser(description='EMSebi Route Manager, web + single-container CLI')
     sub = parser.add_subparsers(dest='command',required=True)
     setup = sub.add_parser('setup', help='One-time setup: admin password and RouterOS connection')
     cfg = sub.add_parser('configure',help='Set router connection, securely prompt for password')
@@ -1569,7 +1569,7 @@ def cli(argv):
         with db() as cx:
             current_admin = cx.execute('SELECT username FROM admins ORDER BY username LIMIT 1').fetchone()
         admin_name = current_admin['username'] if current_admin else 'admin'
-        print('MikroTik Route Manager setup')
+        print('EMSebi Route Manager setup')
         print('Administrator:', admin_name)
         admin_password = getpass.getpass('New admin password: ')
         if not admin_password:
