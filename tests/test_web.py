@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import urllib.parse
 import urllib.request
 import unittest
+from unittest import mock
 import hashlib
 import hmac
 
@@ -23,6 +24,8 @@ class WebTest(unittest.TestCase):
         app.DB_FILE = app.BASE/'test.sqlite3'
         os.environ['ADMIN_PASSWORD']='web-testing-strong-password'
         app.init_db()
+        self.patch_sessions = mock.patch.object(app, 'active_sessions', return_value=[])
+        self.patch_sessions.start()
         self.server = ThreadingHTTPServer(('127.0.0.1',0), app.Handler)
         self.server.cookie_key=app.session_secret()
         self.server.csrf_key=hmac.new(self.server.cookie_key,b'csrf',hashlib.sha256).digest()
@@ -35,6 +38,7 @@ class WebTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+        self.patch_sessions.stop()
         self.temp.cleanup()
     def post(self,path,payload):
         req=urllib.request.Request(self.url+path, urllib.parse.urlencode(payload).encode())
