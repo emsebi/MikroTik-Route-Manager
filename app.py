@@ -245,6 +245,141 @@ def all_options():
         return [dict(r) for r in cx.execute('''SELECT o.*,g.name group_name FROM options o JOIN groups g ON g.id=o.group_id ORDER BY g.id,o.id''')]
 
 
+
+def all_groups():
+    with db() as cx:
+        groups = [dict(r) for r in cx.execute('SELECT id,name FROM groups ORDER BY id')]
+        options = [dict(r) for r in cx.execute(
+            'SELECT id,group_id,name,list_name,is_default FROM options ORDER BY group_id,id')]
+    by_group = {}
+    for option in options:
+        by_group.setdefault(option['group_id'], []).append(option)
+    for group in groups:
+        group['options'] = by_group.get(group['id'], [])
+        group['is_default'] = any(o['is_default'] for o in group['options'])
+    return groups
+
+
+def _remove_owned_address_list_records(removed_list_names):
+    """Delete ONLY this application's records for address-lists being retired.
+    Invoked before deleting rows in DB so removal cannot orphan live RouterOS entries.
+    Caller holds ROUTER_LOCK.
+    """
+    names = set(removed_list_names)
+    if not names:
+        return 0
+    entries = router_request('GET', 'ip/firewall/address-list') or []
+    deleted = 0
+    for entry in entries:
+        if (entry.get('list') in names
+                and str(entry.get('comment','')).startswith('RouteMgr:')
+                and not bool_ros(entry.get('dynamic','false'))):
+            router_request('DELETE', 'ip/firewall/address-list/' + entry['.id'])
+            deleted += 1
+    return deleted
+
+
+def save_group(name, list_names, group_id=None):
+    """Create/edit one selectable route profile containing one or more lists."""
+    name = name.strip()
+    lists = [x.strip() for x in list_names if x.strip()]
+    if not name or len(name) > 70:
+        raise ValueError('Group name must contain 1-70 characters')
+    if not lists or len(lists) > 30:
+        raise ValueError('Enter 1-30 address lists')
+    if len(set(lists)) != len(lists) or any(not VALID_LIST.fullmatch(x) for x in lists):
+        raise ValueError('Duplicate or invalid address list name')
+    with ROUTER_LOCK:
+        with db() as cx:
+            if group_id is not None:
+                row = cx.execute('SELECT id FROM groups WHERE id=?',(group_id,)).fetchone()
+                if not row:
+                    raise ValueError('Group does not exist')
+            collision = cx.execute('SELECT id FROM groups WHERE name=? AND id!=?',
+                                   (name, group_id or -1)).fetchone()
+            if collision:
+                raise ValueError('Group name already exists')
+            conflicts = cx.execute('SELECT list_name FROM options WHERE group_id!=?',
+                                   (group_id or -1,)).fetchall()
+            if set(lists).intersection({r['list_name'] for r in conflicts}):
+                raise ValueError('An address list belongs to another group')
+            old_rows = ([dict(r) for r in cx.execute(
+                'SELECT id,list_name,is_default FROM options WHERE group_id=?',(group_id,))]
+                if group_id is not None else [])
+            old_by_name = {r['list_name']:r for r in old_rows}
+            removed_rows = [r for r in old_rows if r['list_name'] not in lists]
+            old_ids = {r['id'] for r in old_rows}
+            was_default = any(r['is_default'] for r in old_rows)
+            has_any_default = bool(cx.execute(
+                'SELECT 1 FROM options WHERE is_default=1').fetchone())
+            # Cleanup must happen before DB mutations: failed API leaves configuration intact.
+            _remove_owned_address_list_records([r['list_name'] for r in removed_rows])
+            if group_id is None:
+                group_id = cx.execute('INSERT INTO groups(name) VALUES(?)',(name,)).lastrowid
+            else:
+                cx.execute('UPDATE groups SET name=? WHERE id=?',(name,group_id))
+            if removed_rows:
+                cx.executemany('DELETE FROM options WHERE id=?',
+                               [(r['id'],) for r in removed_rows])
+            added_ids = set()
+            for list_name in lists:
+                if list_name not in old_by_name:
+                    oid = cx.execute(
+                        'INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,?)',
+                        (group_id,list_name,list_name,int(was_default or not has_any_default))
+                    ).lastrowid
+                    added_ids.add(oid)
+            removed_ids = {r['id'] for r in removed_rows}
+            if added_ids or removed_ids:
+                for table,field in (('selections','selected'),('policies','allowed')):
+                    rows = cx.execute(f'SELECT principal,{field} FROM {table}').fetchall()
+                    for row in rows:
+                        current = set(json.loads(row[field]))
+                        belonged_to_group = bool(old_ids) and old_ids.issubset(current)
+                        changed = current - removed_ids
+                        if belonged_to_group:
+                            changed.update(added_ids)
+                        if changed != current:
+                            cx.execute(f'UPDATE {table} SET {field}=? WHERE principal=?',
+                                       (json.dumps(sorted(changed)),row['principal']))
+        return group_id
+
+
+def set_default_group(group_id):
+    with db() as cx:
+        if not cx.execute('SELECT 1 FROM options WHERE group_id=?',(group_id,)).fetchone():
+            raise ValueError('Default group must contain an address list')
+        cx.execute('UPDATE options SET is_default=0')
+        cx.execute('UPDATE options SET is_default=1 WHERE group_id=?',(group_id,))
+
+
+def delete_group(group_id):
+    with ROUTER_LOCK:
+        with db() as cx:
+            old = [dict(r) for r in cx.execute(
+                'SELECT id,list_name,is_default FROM options WHERE group_id=?',(group_id,))]
+            if not cx.execute('SELECT 1 FROM groups WHERE id=?',(group_id,)).fetchone():
+                raise ValueError('Group does not exist')
+            fallback = cx.execute(
+                'SELECT group_id FROM options WHERE group_id!=? ORDER BY id LIMIT 1',(group_id,)
+            ).fetchone()
+            if not fallback:
+                raise ValueError('Cannot remove the last usable group')
+            _remove_owned_address_list_records([r['list_name'] for r in old])
+            removed_ids = {r['id'] for r in old}
+            cx.execute('DELETE FROM groups WHERE id=?',(group_id,))
+            for table,field in (('selections','selected'),('policies','allowed')):
+                for row in cx.execute(f'SELECT principal,{field} FROM {table}').fetchall():
+                    current = set(json.loads(row[field]))
+                    new = current - removed_ids
+                    if current != new:
+                        cx.execute(f'UPDATE {table} SET {field}=? WHERE principal=?',
+                                   (json.dumps(sorted(new)),row['principal']))
+            if any(r['is_default'] for r in old):
+                cx.execute('UPDATE options SET is_default=1 WHERE group_id=?',
+                           (fallback['group_id'],))
+
+
 def get_policy(principal):
     with db() as cx:
         row = cx.execute('SELECT * FROM policies WHERE principal=?', (principal,)).fetchone()
