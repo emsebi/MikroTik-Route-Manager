@@ -769,33 +769,75 @@ document.addEventListener('click', function(event) {
   }
   const makeScript = event.target.closest('[data-generate-router-script]');
   if (makeScript) {
-    const form = document.getElementById('router-api-script');
-    const output = document.getElementById('router-script-output');
-    const status = document.getElementById('router-script-status');
-    if (!form || !output || !status) return;
-    const val = key => form.querySelector('[name="' + key + '"]').value.trim();
-    const group=val('api_group'), user=val('api_user');
-    const password=form.querySelector('[name="api_password"]').value;
-    const source=val('api_source');
-    const parts=source.split('/');
-    const ip=parts[0].split('.');
-    const validIP=ip.length===4 && ip.every(o=>o!=='' && /^[0-9]{1,3}$/.test(o) && Number(o)<=255);
-    const validMask=parts.length===2 && /^[0-9]{1,2}$/.test(parts[1]) && Number(parts[1])<=32;
-    const validName=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/;
-    if(!validName.test(group) || !validName.test(user) || !password ||
-       !validIP || !validMask || password.includes(String.fromCharCode(10))) {
+    const form=document.getElementById('router-connection-form');
+    const output=document.getElementById('router-script-output');
+    const status=document.getElementById('router-script-status');
+    if(!form || !output || !status)return;
+    const get=name=>form.querySelector('[name="'+name+'"]');
+    const val=name=>get(name).value.trim();
+    const host=val('host'),port=Number(val('port')),username=val('username');
+    const password=get('password').value;
+    const group=val('api_group'),source=val('api_source'),role=val('api_role');
+    const nameRE=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/;
+    const hostRE=/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/;
+    const ip4parts=source.split('/');
+    const nums=ip4parts[0].split('.');
+    const validIP=nums.length===4 && nums.every(n=>
+      /^[0-9]{1,3}$/.test(n) && Number(n)<=255);
+    const validCIDR=ip4parts.length===2 && validIP &&
+      /^[0-9]{1,2}$/.test(ip4parts[1]) &&
+      Number(ip4parts[1])>=1 && Number(ip4parts[1])<=32;
+    const hostParts=host.split('.');
+    const hostIsIP=hostParts.length===4 &&
+      hostParts.every(n=>/^[0-9]{1,3}$/.test(n)&&Number(n)<=255);
+    const validHost=hostRE.test(host)&&!host.includes('..');
+    if(!validHost || !Number.isInteger(port) || port<1 || port>65535 ||
+       !nameRE.test(group)||!nameRE.test(username)|| !password ||
+       /[\r\n]/.test(password) || !validCIDR ||
+       !['read','write'].includes(role)) {
       output.value='';
-      status.textContent='نام کاربر، گروه، رمز یا IP مجاز معتبر نیست.';
+      status.textContent='IP/DNS روتر، پورت، نام گروه، کاربر، رمز یا IP مجاز پنل معتبر نیست.';
       return;
     }
+    // RouterOS console quotes must escape slash, double quote, and expansion ($).
     const slash=String.fromCharCode(92);
     const quote=value=>'"'+value.split(slash).join(slash+slash)
       .split('"').join(slash+'"').split('$').join(slash+'$')+'"';
-    const policy=val('api_role')==='write'?'read,write,api,rest-api':'read,api,rest-api';
-    output.value='/user group add name='+quote(group)+' policy='+policy
-      +String.fromCharCode(10)+'/user add name='+quote(user)+' group='+quote(group)
-      +' password='+quote(password)+' address='+source;
-    status.textContent='اسکریپت آماده شد؛ فقط روی روتر اجرا کنید.';
+    const policy=role==='write'?'read,write,api,rest-api':'read,api,rest-api';
+    const signName='EMSebi-REST-TLS';
+    const altName=(hostIsIP?'IP:':'DNS:')+host;
+    const script=[
+      '# EMSebi RouterOS 7 REST API bootstrap — Ebrahim Mamani',
+      '# This script sets the www-ssl HTTPS port and restricts it to the panel IP.',
+      '# IMPORTANT: Changing www-ssl address may affect WebFig access.',
+      ':local emsService [/ip service find where name="www-ssl"]',
+      ':if ([:len $emsService] != 1) do={ :error "www-ssl service not found" }',
+      ':local emsCert [/ip service get $emsService certificate]',
+      ':if ([:tostr $emsCert] = "" || [:tostr $emsCert] = "none") do={',
+      '  :if ([:len [/certificate find where name='+quote(signName)+']] = 0) do={',
+      '    /certificate add name='+quote(signName)+' common-name='+quote(host)+
+          ' subject-alt-name='+quote(altName)+' days-valid=365 key-usage=tls-server',
+      '    /certificate sign '+quote(signName),
+      '  }',
+      '  /ip service set $emsService certificate='+quote(signName),
+      '}',
+      ':if ([:len [/user group find where name='+quote(group)+']] = 0) do={',
+      '  /user group add name='+quote(group)+' policy='+policy,
+      '} else={',
+      '  /user group set [find where name='+quote(group)+'] policy='+policy,
+      '}',
+      ':if ([:len [/user find where name='+quote(username)+']] = 0) do={',
+      '  /user add name='+quote(username)+' group='+quote(group)+
+          ' password='+quote(password)+' address='+source,
+      '} else={',
+      '  /user set [find where name='+quote(username)+'] group='+quote(group)+
+          ' password='+quote(password)+' address='+source,
+      '}',
+      '/ip service set $emsService port='+String(port)+' address='+source+' disabled=no',
+      ':put "EMSebi REST API ready"'
+    ];
+    output.value=script.join(String.fromCharCode(10));
+    status.textContent='اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.';
     return;
   }
   const copyScript=event.target.closest('[data-copy-router-script]');
