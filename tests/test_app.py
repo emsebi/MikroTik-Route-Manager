@@ -67,6 +67,8 @@ class TestRouteManager(unittest.TestCase):
     def test_restrict_user_but_admin_can_change(self):
         app.reconcile_all()
         s=app.active_sessions()
+        with app.db() as cx:
+            cx.execute('INSERT INTO policies VALUES(?,?,?)',('ppp:EMS1',0,'[]'))
         with self.assertRaises(PermissionError):
             app.set_selection('user:ppp:EMS1','ppp:EMS1',[],s)
         app.set_selection('admin','ppp:EMS1',[],s,privileged=True)
@@ -89,7 +91,7 @@ class TestRouteManager(unittest.TestCase):
         app.reconcile_all()
         self.assertTrue(all(any(e['list']=='RM-DEFAULT' and e['address']==s['address']
                                 for e in self.fake.entries) for s in self.fake.sessions))
-        self.assertFalse(app.get_policy('ppp:EMS1')['can_change'])
+        self.assertTrue(app.get_policy('ppp:EMS1')['can_change'])
 
     def test_option_is_removed_when_default_settings_change(self):
         app.reconcile_all()
@@ -120,6 +122,58 @@ class TestRouteManager(unittest.TestCase):
         rec = app.password_hash('super-strong')
         self.assertTrue(app.verify_password('super-strong',rec))
         self.assertFalse(app.verify_password('wrong',rec))
+
+
+    def test_group_create_edit_default_and_delete(self):
+        gid = app.save_group('Fast VPN',['VPN_FAST','VPN_BACKUP'])
+        group = next(x for x in app.all_groups() if x['id']==gid)
+        self.assertEqual({o['list_name'] for o in group['options']},{'VPN_FAST','VPN_BACKUP'})
+        app.set_default_group(gid)
+        self.assertTrue(next(x for x in app.all_groups() if x['id']==gid)['is_default'])
+        new_sess = 'ppp:NEW'
+        self.assertEqual({o['list_name'] for o in app.all_options()
+                          if o['id'] in app.selection_for(new_sess)}, {'VPN_FAST','VPN_BACKUP'})
+        # Existing selections of a fully selected group pick up added list entries.
+        app.save_group('Faster VPN',['VPN_FAST','VPN_NEW'],gid)
+        self.assertEqual({o['list_name'] for o in app.all_options()
+                          if o['id'] in app.selection_for(new_sess)}, {'VPN_FAST','VPN_NEW'})
+        self.assertEqual(next(x for x in app.all_groups() if x['id']==gid)['name'],'Faster VPN')
+        # Deleting a selected default group cleans users' saved options and picks a fallback.
+        app.delete_group(gid)
+        self.assertFalse(any(x['id']==gid for x in app.all_groups()))
+        self.assertEqual(app.selection_for(new_sess),[])
+        self.assertTrue(any(x['is_default'] for x in app.all_groups()))
+        self.assertTrue(any(x['list_name']=='RM-DEFAULT' for x in app.all_options()))
+
+    def test_profile_retires_only_owned_router_address_list(self):
+        gid=app.save_group('Temporary VPN',['TEMP_ROUTE'])
+        opt=next(o for o in app.all_options() if o['list_name']=='TEMP_ROUTE')
+        app.set_selection('admin','ppp:EMS1',[opt['id']],app.active_sessions(),privileged=True)
+        self.assertTrue(any(e['list']=='TEMP_ROUTE' and
+                            e.get('comment')=='RouteMgr:ppp:EMS1' for e in self.fake.entries))
+        # A manually owned entry in the same list must not be removed.
+        self.fake.entries.append({'.id':'*manual','list':'TEMP_ROUTE','address':'10.8.0.12',
+                                  'dynamic':'false','comment':'manually added'})
+        app.save_group('Temporary VPN',['OTHER_ROUTE'],gid)
+        self.assertFalse(any(e['list']=='TEMP_ROUTE' and
+                             e.get('comment','').startswith('RouteMgr:') for e in self.fake.entries))
+        self.assertTrue(any(e.get('.id')=='*manual' for e in self.fake.entries))
+
+    def test_group_rename_without_router_connection(self):
+        gid=app.save_group('Route A',['A1'])
+        old_router=app.router_request
+        def fail(*args):
+            raise RuntimeError('Router offline')
+        app.router_request=fail
+        try:
+            app.save_group('Route B',['A1'],gid)
+            self.assertEqual(next(x for x in app.all_groups() if x['id']==gid)['name'],'Route B')
+            with self.assertRaises(RuntimeError):
+                app.save_group('Route B',['A2'],gid)
+        finally:
+            app.router_request=old_router
+        self.assertEqual([o['list_name'] for o in next(
+            x for x in app.all_groups() if x['id']==gid)['options']],['A1'])
 
 
 if __name__=='__main__':unittest.main()
