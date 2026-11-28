@@ -313,7 +313,7 @@ def save_group(name, list_names, group_id=None, require_password=None, new_passw
             if icon is None:
                 icon = row['icon'] if row else '🌐'
             icon = (icon or '🌐').strip()
-            if not 1 <= len(icon) <= 8 or '<' in icon or '>' in icon:
+            if not 1 <= len(icon) <= 16 or '<' in icon or '>' in icon:
                 raise ValueError('Profile icon must be a short icon or emoji')
             if len(new_password) > 256:
                 raise ValueError('Group password is too long')
@@ -710,6 +710,7 @@ def render(body, title='انتخاب مسیر', message=''):
     @media(max-width:410px){{.profile-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}.selector-head p{{display:none}}}}
 
     .online-list{{padding:0 20px}}.online-user{{display:flex;gap:12px;align-items:center;justify-content:space-between;border-bottom:1px solid #edf1f7;padding:12px 0;flex-wrap:wrap}}.online-user:last-child{{border-bottom:0}}.online-user strong{{font-size:13px}}.online-user .meta{{font-size:12px;color:#8290a5;direction:ltr}}.online-user .chosen{{font-size:12px;color:#317557}}.online-user .permitted{{font-size:11px;color:#8d99a9}}
+    .icon-presets{{display:flex;gap:7px;flex-wrap:wrap;margin:4px 0 12px}}.icon-presets button{{display:grid;place-items:center;min-width:36px;height:34px;padding:4px!important;border-radius:9px!important;background:#edf3ff!important;color:#243e5f!important;font-size:21px!important;line-height:1!important}}
     .permission-checks{{display:flex;gap:10px;flex-wrap:wrap;margin:11px 0 17px}}.permission-option{{display:inline-flex;align-items:center;padding:9px 13px;background:#f5f8fe;border:1px solid #dfebfc;border-radius:10px;cursor:pointer;font-weight:700;font-size:13px}}.permission-record{{border-top:1px solid #e4eaf4;padding:13px 0}}.permission-record summary{{cursor:pointer;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}.permission-record form{{margin:12px 0 0}}
     .profile-editor{{margin:8px 0 0}}.profile-lists{{display:grid;gap:9px;margin:11px 0}}.profile-list-row{{display:flex;align-items:center;gap:9px}}.profile-list-row input{{flex:1;min-width:0}}.profile-list-row button{{background:#edf2fc!important;color:#6a7c97!important;padding:8px 12px!important}}.subtle-form{{display:inline-block;margin:8px 0}}details.card>summary{{cursor:pointer;font-weight:700;font-size:15px}}details.card[open]>summary{{margin-bottom:13px}}.profile-label{{font-size:13px;font-weight:700}}.profile-actions{{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:12px}}.profile-actions button.secondary{{background:#edf2fc;color:#2554a6}}.profile-actions .danger-btn{{background:#fff1f1!important;color:#b13333!important}}
     label{{display:block;padding:6px 0}}
@@ -728,6 +729,26 @@ def render(body, title='انتخاب مسیر', message=''):
 
 ADMIN_JS = r"""
 document.addEventListener('click', function(event) {
+  const emoji = event.target.closest('[data-icon]');
+  if (emoji) {
+    const form = emoji.closest('form');
+    const field = form && form.querySelector('input[name="icon"]');
+    if (field) { field.value=emoji.dataset.icon; field.focus(); }
+    return;
+  }
+  const grant = event.target.closest('[data-grant-user]');
+  if (grant) {
+    const form = document.getElementById('grant-user-form');
+    if (form) {
+      const username = form.querySelector('input[name="username"]');
+      const service = form.querySelector('select[name="service"]');
+      if (username) username.value = grant.dataset.grantUser || '';
+      if (service) service.value = grant.dataset.grantService || 'ppp';
+      form.scrollIntoView({behavior:'smooth',block:'center'});
+      if (username) username.focus();
+    }
+    return;
+  }
   const add = event.target.closest('[data-add-list]');
   if (add) {
     const form = add.closest('form');
@@ -735,7 +756,7 @@ document.addEventListener('click', function(event) {
     if (!container || container.querySelectorAll('.profile-list-row').length >= 30) return;
     const row = document.createElement('div');
     row.className = 'profile-list-row';
-    row.innerHTML = '<input name="list_name" aria-label="Address List" placeholder="Address List" required>'
+    row.innerHTML = '<input name="list_name" list="router-lists" aria-label="Address List" placeholder="Address List" required>'
       + '<button type="button" class="secondary" data-remove-list aria-label="حذف این لیست">×</button>';
     container.appendChild(row);
     row.querySelector('input').focus();
@@ -1289,7 +1310,14 @@ a:hover{text-decoration:underline}
         body += f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
         <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
-        <label class="profile-label">آیکن گروه<input name="icon" value="🌐" maxlength="8" placeholder="🌐"></label>
+        <label class="profile-label">آیکن گروه <span class="muted">ایموجی را انتخاب یا داخل کادر Paste کنید</span>
+        <input name="icon" value="🌐" maxlength="16" placeholder="🇺🇸 🌍 🔀"></label>
+        <div class="icon-presets" aria-label="نمونه آیکن‌ها">
+          <button type="button" data-icon="🇺🇸">🇺🇸</button><button type="button" data-icon="🇬🇧">🇬🇧</button>
+          <button type="button" data-icon="🇮🇷">🇮🇷</button><button type="button" data-icon="🇩🇪">🇩🇪</button>
+          <button type="button" data-icon="🌐">🌐</button><button type="button" data-icon="🔀">🔀</button>
+          <button type="button" data-icon="🛡️">🛡️</button><button type="button" data-icon="⚡">⚡</button>
+        </div>
         <label class="profile-label">Address List</label>
         <div class="profile-lists">
           <div class="profile-list-row"><input name="list_name" list="router-lists" placeholder="انتخاب از روتر یا درج نام جدید" required><button class="secondary" type="button" data-remove-list>×</button></div>
@@ -1307,7 +1335,7 @@ a:hover{text-decoration:underline}
             body += '</select><button>ذخیره پیش‌فرض</button></div></form><p class="muted">این انتخاب برای کاربرانی اعمال می‌شود که هنوز انتخابی ذخیره نکرده‌اند.</p></section>'
         # Permissions are intentionally based on the RouterOS username, NEVER on IP.
         body += f'<section class="card"><h2>دسترسی کاربران</h2><p class="muted">نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.</p>'
-        body += f'<form method="post" action="/admin/user/save">{csrf}<div class="grid">'
+        body += f'<form id="grant-user-form" method="post" action="/admin/user/save">{csrf}<div class="grid">'
         body += '<label>نام کاربر<input type="text" name="username" list="router-users" placeholder="نام کاربری VPN یا HotSpot" maxlength="100" autocomplete="off" required></label>'
         router_users = sorted(known_users['ppp'] | known_users['hotspot'])[:400]
         body += '<datalist id="router-users">'
@@ -1353,7 +1381,8 @@ a:hover{text-decoration:underline}
                      + f'<form method="post" action="/admin/group/save" class="profile-editor">{csrf}'
                      + f'<input type="hidden" name="group_id" value="{group["id"]}">'
                      + f'<label class="profile-label">نام گروه<input name="name" required maxlength="70" value="{escape(group["name"])}"></label>'
-                     + f'<label class="profile-label">آیکن گروه<input name="icon" maxlength="8" value="{escape(group["icon"])}"></label>'
+                     + f'<label class="profile-label">آیکن گروه<input name="icon" maxlength="16" value="{escape(group["icon"])}" placeholder="ایموجی را اینجا Paste کنید"></label>'
+                     + '<div class="icon-presets"><button type="button" data-icon="🇺🇸">🇺🇸</button><button type="button" data-icon="🇬🇧">🇬🇧</button><button type="button" data-icon="🇮🇷">🇮🇷</button><button type="button" data-icon="🇩🇪">🇩🇪</button><button type="button" data-icon="🌐">🌐</button><button type="button" data-icon="🔀">🔀</button></div>'
                      + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
             for option in group['options']:
                 body += (f'<div class="profile-list-row"><input name="list_name" '
