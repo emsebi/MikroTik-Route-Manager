@@ -120,10 +120,7 @@ def render(local_ip, remote_ip, remote_pub, endpoint, port=51820,
         "    environment:\n"
         "      - PUID=0\n      - PGID=0\n"
         "    volumes:\n      - ./config:/config\n"
-        "    ports:\n"
-        f"      - \"{port}:{port}/udp\"\n"
-        "    sysctls:\n"
-        "      - net.ipv4.conf.all.src_valid_mark=1\n"
+        "    network_mode: host\n"
     )
     # RouterOS uses a directly reachable Linux gateway, not the container's
     # ephemeral bridge IP. Use static route on MikroTik deliberately.
@@ -132,8 +129,8 @@ def render(local_ip, remote_ip, remote_pub, endpoint, port=51820,
         "# Do not paste until you choose a real LAN IP for the Linux gateway.\n"
         "# Example only (replace LAN_IP and REMOTE_LAN_SUBNET):\n"
         "# /ip route add dst-address=REMOTE_LAN_SUBNET gateway=LAN_IP\n"
-        "# Docker uses its bridge network. Add corresponding routes/forwarding\n"
-        "# inside Linux/container explicitly before carrying LAN traffic.\n"
+        "# Enable IP forwarding on Linux and allow firewall forwarding\n"
+        "# Configure reciprocal routes for the LAN prefixes on both ends.\n"
         "# Do NOT bridge L2 with this WireGuard L3 template.\n"
     )
     return {"wg_conf": config, "compose": compose, "routeros": router_help,
