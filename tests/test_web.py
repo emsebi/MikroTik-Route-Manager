@@ -93,49 +93,78 @@ class WebTest(unittest.TestCase):
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'VPN1'})
 
-    def test_protected_profile_requires_correct_password_then_switches(self):
-        with app.db() as cx:
-            gid = cx.execute("SELECT id FROM groups WHERE name='VPN'").fetchone()['id']
-            cx.execute("INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,0)",
-                       (gid, 'VPN Protected','VPN-P'))
-        app.save_group('Germany',['VPN-P'],gid,require_password=True,
-                       new_password='123456',icon='🔑')
-        sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1','name':'TEST','kind':'OpenVPN / PPP'}]
+    def test_unlisted_vpn_user_cannot_switch_until_admin_grants_group(self):
+        gid = app.save_group('Germany',['GER-1'],icon='🇩🇪')
+        sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1',
+                     'name':'TEST','kind':'OpenVPN / PPP'}]
         with mock.patch.object(app,'active_sessions',return_value=sessions), \
              mock.patch.object(app,'reconcile_session',return_value={
-                'added':[],'removed':[],'unmanaged_overlap':[]}):
+                 'added':[],'removed':[],'unmanaged_overlap':[]}):
+            csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            before=set(app.selection_for('ppp:TEST'))
             page=self.opener.open(self.url+'/',timeout=5).read().decode()
-            self.assertIn('Germany',page)
-            self.assertIn('🔑 ورود با رمز',page)
-            self.assertNotIn('123456',page)
+            self.assertIn('بدون مجوز',page)
             self.assertIn('نام کاربر',page)
-            csrf=hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
-            previous=set(app.selection_for('ppp:TEST'))
-            response=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid),
-                                                  'profile_password':'bad'})
-            self.assertIn('رمز پروفایل صحیح نیست',response)
-            self.assertEqual(set(app.selection_for('ppp:TEST')),previous)
-            response=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid),
-                                                  'profile_password':'123456'})
-            self.assertIn('پروفایل با موفقیت تغییر کرد',response)
-            lists={o['list_name'] for o in app.all_options()
-                   if o['id'] in app.selection_for('ppp:TEST')}
-            self.assertEqual(lists,{'VPN-P'})
-            with self.assertRaises(urllib.error.HTTPError) as bypass:
-                self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
-            self.assertEqual(bypass.exception.code,403)
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
+            self.assertEqual(denied.exception.code,400)
+            self.assertEqual(set(app.selection_for('ppp:TEST')),before)
+            app.save_user_groups('ppp:TEST',[gid])
+            page=self.opener.open(self.url+'/',timeout=5).read().decode()
+            self.assertIn('action="/select-profile"',page)
+            saved=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
+            self.assertIn('پروفایل با موفقیت تغییر کرد',saved)
+            selected={o['list_name'] for o in app.all_options()
+                      if o['id'] in app.selection_for('ppp:TEST')}
+            self.assertEqual(selected,{'GER-1'})
+            app.delete_user_groups('ppp:TEST')
+            self.assertFalse(app.get_policy('ppp:TEST')['can_change'])
+            with self.assertRaises(urllib.error.HTTPError):
+                self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
 
-    def test_group_password_does_not_leak_to_admin_html(self):
-        gid=app.save_group('Locked',['LOCKED1'],require_password=True,
-                           new_password='top-secret',icon='🔐')
+    def test_admin_permission_add_edit_delete_by_username(self):
+        vpn=app.save_group('VPN Fast',['VPN_FAST'],icon='🌐')
+        iran=app.save_group('Iran Route',['IRAN1'],icon='🇮🇷')
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
-        page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
-        self.assertIn('نام گروه',page)
-        self.assertIn('رمز گروه',page)
-        self.assertIn('🔐',page)
-        self.assertNotIn('top-secret',page)
-        self.assertTrue(next(g for g in app.all_groups() if g['id']==gid)['requires_password'])
-
+        html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertIn('دسترسی کاربران',html)
+        self.assertIn('دسترسی‌های ثبت‌شده',html)
+        self.assertIn('action="/admin/user/save"',html)
+        self.assertIn('نام کاربر',html)
+        self.assertIn('name="group_id"',html)
+        self.assertNotIn('name="group_password"',html)
+        self.assertNotIn('name="require_password"',html)
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        self.post('/admin/user/save',{
+            'csrf':csrf,'username':'EMSebi1','service':'ppp','group_id':[str(vpn),str(iran)]})
+        expected={o['id'] for o in app.all_options() if o['group_id'] in (vpn,iran)}
+        self.assertEqual(set(app.get_policy('ppp:EMSebi1')['allowed']),expected)
+        html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertIn('EMSebi1',html)
+        self.assertIn('VPN Fast',html)
+        self.assertIn('Iran Route',html)
+        self.assertIn('action="/admin/user/delete"',html)
+        # Editing replaces the allowed group list.
+        self.post('/admin/user/save',{
+            'csrf':csrf,'principal':'ppp:EMSebi1','group_id':[str(vpn)]})
+        expected={o['id'] for o in app.all_options() if o['group_id']==vpn}
+        self.assertEqual(set(app.get_policy('ppp:EMSebi1')['allowed']),expected)
+        # No checkboxes means explicit disabled permission, not allow-all.
+        self.post('/admin/user/save',{'csrf':csrf,'principal':'ppp:EMSebi1'})
+        self.assertFalse(app.get_policy('ppp:EMSebi1')['can_change'])
+        # Delete revokes the policy.
+        self.post('/admin/user/delete',{'csrf':csrf,'principal':'ppp:EMSebi1'})
+        with app.db() as cx:
+            self.assertIsNone(cx.execute('SELECT 1 FROM policies WHERE principal=?',
+                                         ('ppp:EMSebi1',)).fetchone())
+        # The second type is supported without RADIUS.
+        self.post('/admin/user/save',{
+            'csrf':csrf,'username':'hotspot-user','service':'hotspot','group_id':[str(iran)]})
+        self.assertTrue(app.get_policy('hotspot:hotspot-user')['can_change'])
+        # Unknown groups fail closed.
+        with self.assertRaises(urllib.error.HTTPError):
+            self.post('/admin/user/save',{'csrf':csrf,'username':'other',
+                         'service':'ppp','group_id':['999999']})
     def test_home_without_vpn_explains_connection_and_offers_admin_link(self):
         page = self.opener.open(self.url+'/',timeout=5).read().decode()
         self.assertIn('اتصال فعالی برای این دستگاه پیدا نشد',page)
