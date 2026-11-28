@@ -141,7 +141,8 @@ class WebTest(unittest.TestCase):
         self.post('/admin/group/save',{'csrf':csrf,'group_id':str(group['id']),
              'name':'Fast VPN','list_name':['MYVPN1','MYVPN2','MYVPN3']})
         self.assertEqual(len(next(g for g in app.all_groups() if g['id']==group['id'])['options']),3)
-        self.post('/admin/group/delete',{'csrf':csrf,'group_id':str(group['id'])})
+        with mock.patch.object(app,'router_request',return_value=[]):
+            self.post('/admin/group/delete',{'csrf':csrf,'group_id':str(group['id'])})
         self.assertFalse(any(g['id']==group['id'] for g in app.all_groups()))
 
 if __name__=='__main__': unittest.main()
