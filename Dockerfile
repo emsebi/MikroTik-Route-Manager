@@ -1,0 +1,11 @@
+# Python stdlib + SQLite only: no pip packages, no Nginx, no separate DB.
+FROM python:3.12-alpine
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data BIND=0.0.0.0 PORT=8080
+WORKDIR /app
+COPY app.py /app/app.py
+RUN addgroup -S -g 10001 routepanel && adduser -S -D -H -u 10001 -G routepanel routepanel \
+    && mkdir -p /data && chown -R routepanel:routepanel /data
+USER 10001:10001
+VOLUME ["/data"]
+EXPOSE 8080
+CMD ["python","-u","/app/app.py"]
