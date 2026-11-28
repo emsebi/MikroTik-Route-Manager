@@ -358,12 +358,14 @@ def set_selection(actor, principal, chosen_ids, sessions, privileged=False):
     valid = {o['id'] for o in all_options()}
     if not set(chosen_ids).issubset(valid):
         raise ValueError('Unknown selection')
+    # Load current membership first: fixed/uneditable entries must survive user changes.
+    old = selection_for(principal)
     if not privileged:
         policy = get_policy(principal)
-        if not policy['can_change'] or not set(chosen_ids).issubset(set(policy['allowed'])):
+        edited_ids = set(chosen_ids) ^ set(old)
+        if not policy['can_change'] or not edited_ids.issubset(set(policy['allowed'])):
             raise PermissionError('Selection not permitted')
     # Apply to router first, persist choice only after successful change.
-    old = selection_for(principal)
     # Reconcile based on desired selection before updating DB.
     online = [s for s in sessions if s['principal'] == principal]
     if not online:
