@@ -553,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as cx:
                     option = cx.execute('SELECT id FROM options WHERE list_name=?',(list_name,)).fetchone()
                     if not option:
-                        raise ValueError('Choose an existing address-list option')                    cx.execute('UPDATE options SET is_default=0')
+                        raise ValueError('Choose an existing address-list option')
+                    cx.execute('UPDATE options SET is_default=0')
                     cx.execute('UPDATE options SET is_default=1 WHERE id=?',(option['id'],))
                 audit(actor,'defaults','change',{'list':list_name})
             elif path == '/admin/change-password':
