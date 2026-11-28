@@ -1143,6 +1143,22 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                     raise ValueError('RouterOS API username is required')
                 if value('password'):
                     updates['router_pass'] = value('password')
+                group = value('api_group','ems-route-group').strip()
+                if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,39}', group):
+                    raise ValueError('Invalid RouterOS API group name')
+                policy = value('api_role','write')
+                if policy not in ('read','write'):
+                    raise ValueError('Invalid RouterOS API access level')
+                source = value('api_source').strip()
+                if source:
+                    try:
+                        network = ipaddress.ip_network(source, strict=False)
+                    except ValueError as exc:
+                        raise ValueError('Invalid panel source CIDR') from exc
+                    if network.version != 4 or '/' not in source:
+                        raise ValueError('Panel source must be an IPv4 CIDR')
+                updates.update({'router_api_group':group,'router_api_policy':policy,
+                                'router_allow_source':source})
                 save_settings(**updates)
                 audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
             elif path == '/admin/default':
@@ -1477,32 +1493,38 @@ a:hover{text-decoration:underline}
             body += (f'<form class="subtle-form" method="post" action="/admin/group/delete">{csrf}'
                      f'<input type="hidden" name="group_id" value="{group["id"]}">'
                      '<button type="submit" class="danger-btn" data-delete-group>حذف گروه</button></form></details>')
-        body += f'''<details class="card"><summary>تنظیمات اتصال MikroTik</summary>
-        <p class="muted">{escape(testmsg)}. اتصال از طریق REST API است.</p>
-        <form method="post" action="/admin/router">{csrf}<div class="grid">
-        <label>IP یا DNS روتر<input name="host" value="{escape(host)}" required></label>
-        <label>پورت HTTPS REST<input type="number" min="1" max="65535" name="port" value="{port}" required></label>
-        <label>نام کاربری API روتر<input name="username" value="{escape(router_user)}" required></label>
-        <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label></div>
-        <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
-        <button>ذخیره اتصال</button></form></details>'''
-        body += '''<details class="card"><summary>ساخت اسکریپت یوزر API میکروتیک</summary>
-        <p class="muted">گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.</p>
-        <form id="router-api-script" autocomplete="off">
-        <div class="grid">
-          <label>نام گروه در روتر<input name="api_group" value="ems-route-group" maxlength="40" required></label>
-          <label>نام کاربر در روتر<input name="api_user" value="ems-route-api" maxlength="40" required></label>
-          <label>رمز کاربر<input name="api_password" type="password" autocomplete="new-password" required></label>
-          <label>نوع دسترسی<select name="api_role"><option value="read">فقط مشاهده</option>
-              <option value="write" selected>مدیریت Address List (دسترسی Write در RouterOS)</option></select></label>
-          <label>فقط از IP پنل<input name="api_source" value="10.1.1.5/32" placeholder="10.1.1.5/32" required></label>
-        </div>
-        <button type="button" data-generate-router-script>ایجاد اسکریپت کانفیگ</button>
-        <label>خروجی قابل کپی<textarea id="router-script-output" rows="5" readonly
-             placeholder="با انتخاب «ایجاد اسکریپت»، دستورات RouterOS اینجا ساخته می‌شوند."></textarea></label>
-        <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
-        <span id="router-script-status" class="muted" role="status"></span></form>
-        <p class="muted">نکته: سطح write فقط برای Address List نیست و در RouterOS می‌تواند تنظیمات دیگری را نیز تغییر دهد؛ این حساب را صرفاً به IP پنل محدود کنید.</p></details>'''
+        # A single source of truth for RouterOS connection and copyable bootstrap.
+        # Never render the stored router password back into HTML.
+        script_group = setting('router_api_group','ems-route-group')
+        script_source = setting('router_allow_source','')
+        script_policy = setting('router_api_policy','write')
+        role_read = 'selected' if script_policy == 'read' else ''
+        role_write = 'selected' if script_policy != 'read' else ''
+        body += f'''<details class="card" id="router-connection" open>
+          <summary>اتصال MikroTik و ساخت کانفیگ REST API</summary>
+          <p class="muted">{escape(testmsg)}. یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.</p>
+          <form id="router-connection-form" method="post" action="/admin/router" autocomplete="off">{csrf}
+            <div class="grid">
+              <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
+              <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
+              <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
+              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label>
+              <label>نام گروه REST API<input name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
+              <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
+              <label>IP مجاز پنل (CIDR)<input name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
+            </div>
+            <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
+            <div class="profile-actions">
+              <button type="submit">ذخیره اتصال</button>
+              <button type="button" class="secondary" data-generate-router-script>تولید اسکریپت کانفیگ روتر</button>
+            </div>
+            <label>اسکریپت RouterOS قابل کپی<textarea id="router-script-output" rows="11" readonly
+                placeholder="از همین مشخصات، ساخت کاربر و گروه و فعال‌سازی www-ssl با پورت انتخابی تولید می‌شود."></textarea></label>
+            <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
+            <span id="router-script-status" class="muted" role="status"></span>
+            <p class="muted">در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.</p>
+          </form>
+        </details>'''
         body += f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
         user_sessions = {}
         for sess in sessions:
