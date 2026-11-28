@@ -41,7 +41,7 @@ class WebTest(unittest.TestCase):
         self.patch_sessions.stop()
         self.temp.cleanup()
     def post(self,path,payload):
-        req=urllib.request.Request(self.url+path, urllib.parse.urlencode(payload).encode())
+        req=urllib.request.Request(self.url+path, urllib.parse.urlencode(payload, doseq=True).encode())
         return self.opener.open(req,timeout=5).read().decode()
     def test_admin_login_and_router_credentials_form(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
