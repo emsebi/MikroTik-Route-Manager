@@ -38,7 +38,7 @@ docker logs mikrotik-route-manager 2>&1 | grep -m1 'FIRST START ADMIN LOGIN'
 docker exec -it mikrotik-route-manager python /app/app.py reset-admin --user admin --password-prompt
 ```
 
-رمز جدید حداقل ۱۲ کاراکتر است و هنگام تایپ نشان داده نمی‌شود. هیچ رمز ورود یا رمز RouterOS را در Workflow عمومی GitHub چاپ نکنید.
+رمز مدیر می‌تواند هر طول دلخواهی داشته باشد (فقط خالی نباشد) و هنگام تایپ نشان داده نمی‌شود. هیچ رمز ورود یا رمز RouterOS را در Workflow عمومی GitHub چاپ نکنید.
 
 بعد از ورود رمز را از بخش مدیریت تغییر دهید.
 
