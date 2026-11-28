@@ -222,6 +222,48 @@ class WebTest(unittest.TestCase):
             self.assertNotIn(option_id,app.selection_for('ppp:TEST'))
 
 
+    def test_hotspot_widget_hidden_without_explicit_user_grant(self):
+        sessions=[{'principal':'hotspot:USER1','ip':'127.0.0.1','name':'USER1','kind':'HotSpot'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions):
+            response=self.opener.open(self.url+'/hotspot/widget',timeout=5)
+            content=response.read().decode()
+            self.assertIn('visible:false',content)
+            self.assertNotIn('action="/hotspot/select"',content)
+            self.assertNotIn('X-Frame-Options',dict(response.headers))
+            self.assertIn('frame-ancestors http://10.1.1.240',
+                          response.headers.get('Content-Security-Policy'))
+        with mock.patch.object(app,'active_sessions',return_value=[
+           {'principal':'ppp:USER1','ip':'127.0.0.1','name':'USER1','kind':'PPP'}]):
+            content=self.opener.open(self.url+'/hotspot/widget',timeout=5).read().decode()
+            self.assertIn('visible:false',content)
+
+    def test_hotspot_widget_shows_only_allowed_groups_and_updates_router(self):
+        default_gid=next(x['id'] for x in app.all_groups() if x['name']=='Default')
+        germany=app.save_group('Germany',['GERMANY'],icon='🇩🇪')
+        app.save_user_groups('hotspot:USER1',[default_gid,germany])
+        sessions=[{'principal':'hotspot:USER1','ip':'127.0.0.1','name':'USER1','kind':'HotSpot'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), \
+             mock.patch.object(app,'reconcile_session',return_value={
+                 'added':[],'removed':[],'unmanaged_overlap':[]}):
+            response=self.opener.open(self.url+'/hotspot/widget',timeout=5)
+            page=response.read().decode()
+            self.assertIn('visible:true',page)
+            self.assertIn('Germany',page)
+            self.assertIn('action="/hotspot/select"',page)
+            self.assertIn('class="profile active"',page)
+            self.assertNotIn('admin',page.lower())
+            self.assertNotIn('user:pw',page)
+            csrf=hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            changed=self.post('/hotspot/select',{'csrf':csrf,'group_id':str(germany)})
+            self.assertIn('✓ مسیر اینترنت تغییر کرد',changed)
+            self.assertEqual({o['list_name'] for o in app.all_options()
+                              if o['id'] in app.selection_for('hotspot:USER1')},
+                             {'GERMANY'})
+            app.delete_user_groups('hotspot:USER1')
+            with self.assertRaises(urllib.error.HTTPError) as rejection:
+                self.post('/hotspot/select',{'csrf':csrf,'group_id':str(default_gid)})
+            self.assertEqual(rejection.exception.code,503 if rejection.exception.code==503 else 400)
+
     def test_admin_group_editor_plus_and_default_group_controls(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         html = self.opener.open(self.url+'/admin',timeout=5).read().decode()
