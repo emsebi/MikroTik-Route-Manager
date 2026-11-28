@@ -625,6 +625,14 @@ def render(body, title='انتخاب مسیر', message=''):
     .pill{{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:5px 12px;background:#eff3fa;color:#607089;font-size:12px}}
     .live{{background:#e7f7ee;color:#187446}}
     .route-group{{margin:24px 0 4px}}
+    .profile-icon{{font-size:22px;vertical-align:middle;margin-left:5px}}
+    .profile-locked{{border:1px solid #e3e8f2;border-radius:14px;padding:7px;background:#fff}}
+    .profile-locked>.route-choice{{border:0;border-radius:8px;padding:8px;min-height:56px}}
+    .profile-unlock{{margin:0 8px 8px}}
+    .profile-unlock summary{{cursor:pointer;display:inline-block;padding:6px 12px;border-radius:9px;background:#fff0d9;color:#845400;font-size:12px;font-weight:700}}
+    .profile-unlock form{{padding-top:13px}}.profile-unlock label{{font-size:12px;font-weight:700}}
+    .profile-unlock input{{margin:5px 0 12px;max-width:100%}}
+    .profile-unlock button{{font-size:12px}}
     .route-group h2{{margin:0 2px 10px;font-size:15px}}
     .route-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}}
     .route-form{{margin:0}}
@@ -1033,46 +1041,61 @@ a:hover{text-decoration:underline}
         groups = [g for g in all_groups() if g['options']]
         selected_set = set(selected)
         active_groups = [
-            g for g in groups if {o['id'] for o in g['options']}.issubset(selected_set)
+            g for g in groups if {o['id'] for o in g['options']} == selected_set
         ]
-        active_html = ''.join(
-            '<span class="active-item">✓ ' + escape(g['name']) + '</span>'
-            for g in active_groups)
-        if not active_html:
-            active_html = '<span class="empty-state">هنوز پروفایلی انتخاب نشده است.</span>'
-        hero = ('<section class="card hero"><p class="eyebrow">مسیر اینترنت من</p>'
-                '<div class="row"><h1>انتخاب مسیر</h1><span class="pill live">● متصل</span></div>'
-                '<p class="muted">کاربر متصل: <strong>' + escape(own[0]['name']) + '</strong> · '
-                + escape(own[0]['kind']) + ' · <code>' + escape(ip) + '</code></p>'
-                '<p class="eyebrow" style="margin-top:22px">پروفایل‌های فعال شما</p>'
+        active = active_groups[0] if active_groups else None
+        active_html = ('<span class="active-item">' + escape(active['icon']) + ' '
+                       + escape(active['name']) + '</span>') if active else (
+                       '<span class="empty-state">پروفایل انتخابی هنوز مشخص نیست.</span>')
+        hero = ('<section class="card hero"><p class="eyebrow">مدیریت مسیر اینترنت</p>'
+                '<div class="row"><h1>انتخاب پروفایل</h1><span class="pill live">● VPN متصل</span></div>'
+                '<p class="muted">نام کاربر: <strong>' + escape(own[0]['name']) + '</strong></p>'
+                '<p class="muted">نوع اتصال: ' + escape(own[0]['kind'])
+                + ' · آدرس IP: <code>' + escape(ip) + '</code></p>'
+                '<p class="eyebrow" style="margin-top:20px">پروفایل فعلی شما</p>'
                 '<div class="active-path">' + active_html + '</div></section>')
-        updated = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('updated', [])
-        message = '<div class="success-notice" role="status">✓ تغییر مسیر اعمال شد.</div>' if updated == ['1'] else ''
-        helper = '<p class="muted">با لمس هر پروفایل، همه Address Listهای آن با هم فعال یا غیرفعال می‌شوند.</p>'
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        updated = query.get('updated',[])
+        error = query.get('error',[])
+        message = '<div class="success-notice" role="status">✓ پروفایل با موفقیت تغییر کرد.</div>' if updated == ['1'] else ''
+        if error == ['bad-password']:
+            message = '<div class="warning-notice" role="alert">رمز پروفایل صحیح نیست؛ مسیر قبلی حفظ شد.</div>'
+        elif error == ['rate-limit']:
+            message = '<div class="warning-notice" role="alert">تلاش‌های ناموفق زیاد بوده است. پنج دقیقه بعد دوباره امتحان کنید.</div>'
+        helper = '<p class="muted">یک پروفایل را انتخاب کنید. با تغییر پروفایل، عضویت‌های قبلی که پنل مدیریت می‌کند جایگزین می‌شوند.</p>'
         sections = []
         for group in groups:
             ids = {o['id'] for o in group['options']}
-            is_active = ids.issubset(selected_set)
-            change_ids = ids if is_active else (ids - selected_set)
-            permitted = bool(policy['can_change'] and change_ids.issubset(set(policy['allowed'])))
-            label = 'فعال ✓' if is_active else ('انتخاب' if permitted else 'بدون مجوز')
+            is_active = ids == selected_set
+            policy_allowed = bool(policy['can_change'] and ids.issubset(set(policy['allowed'])))
+            label = 'فعال ✓' if is_active else ('🔒 رمزدار' if group['requires_password'] else 'انتخاب')
             classes = 'route-choice' + (' selected' if is_active else '')
-            lists = '، '.join(escape(o['list_name']) for o in group['options'])
-            if permitted:
-                control = ('<form class="route-form" action="/toggle-group" method="post">'
+            group_title = ('<span><span class="name"><span class="profile-icon">'
+                           + escape(group['icon']) + '</span> ' + escape(group['name'])
+                           + '</span><span class="list-name">'
+                           + '، '.join(escape(o['list_name']) for o in group['options'])
+                           + '</span></span>')
+            if is_active or not policy_allowed:
+                control = ('<div class="' + classes + '" aria-disabled="true">' + group_title
+                           + '<span class="route-state">'
+                           + ('فعال ✓' if is_active else 'بدون مجوز') + '</span></div>')
+            elif group['requires_password']:
+                control = ('<div class="profile-locked"><div class="' + classes + '">'
+                           + group_title + '<span class="route-state">🔒</span></div>'
+                           + '<details class="profile-unlock"><summary aria-label="باز کردن پروفایل با رمز">🔑 ورود با رمز</summary>'
+                           + '<form action="/select-profile" method="post">' + self.csrf_field()
+                           + f'<input type="hidden" name="group_id" value="{group["id"]}">'
+                           + '<label>رمز پروفایل<input type="password" name="profile_password"'
+                           + ' autocomplete="off" required></label>'
+                           + '<button type="submit">فعال‌کردن پروفایل</button></form></details></div>')
+            else:
+                control = ('<form class="route-form" action="/select-profile" method="post">'
                            + self.csrf_field()
                            + f'<input type="hidden" name="group_id" value="{group["id"]}">'
-                           + f'<button type="submit" class="{classes}">'
-                           + '<span><span class="name">' + escape(group['name']) + '</span>'
-                           + '<span class="list-name">' + lists + '</span></span>'
-                           + '<span class="route-state">' + label + '</span></button></form>')
-            else:
-                control = (f'<div class="{classes}" aria-disabled="true">'
-                           + '<span><span class="name">' + escape(group['name']) + '</span>'
-                           + '<span class="list-name">' + lists + '</span></span>'
-                           + '<span class="route-state">' + label + '</span></div>')
+                           + '<button type="submit" class="' + classes + '">'
+                           + group_title + '<span class="route-state">انتخاب</span></button></form>')
             sections.append(control)
-        profile_html = ('<section class="route-group"><h2>پروفایل‌های قابل انتخاب</h2>'
+        profile_html = ('<section class="route-group"><h2>پروفایل‌های موجود</h2>'
                         '<div class="route-grid">' + ''.join(sections) + '</div></section>'
                         if sections else '<section class="card"><p>هنوز پروفایلی تعریف نشده است.</p></section>')
         warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
