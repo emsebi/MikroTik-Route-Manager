@@ -7,6 +7,8 @@ services:
     environment:
       # Only router IP/name is required here; connection credentials are set in web/CLI.
       MIKROTIK_HOST: ${MIKROTIK_HOST:-192.168.88.1}
+      # Only the trusted HotSpot status-page origin(s) may embed the route selector.
+      HOTSPOT_FRAME_ORIGINS: ${HOTSPOT_FRAME_ORIGINS:-http://10.1.1.240}
     ports:
       - "${PANEL_BIND:-127.0.0.1}:8088:8080"
     volumes:
