@@ -1261,6 +1261,20 @@ a:hover{text-decoration:underline}
             sessions = []
             router_error = str(exc)
         options = all_options()
+        # Read-only suggestions from RouterOS. Admin may still enter a custom value.
+        known_lists = []
+        known_users = {'ppp':set(), 'hotspot':set()}
+        try:
+            known_lists = sorted({str(x['list']) for x in (
+                router_request('GET','ip/firewall/address-list') or []) if x.get('list')})[:400]
+        except Exception:
+            pass
+        for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+            try:
+                known_users[mode] = {str(x['name']) for x in (
+                    router_request('GET',endpoint) or []) if x.get('name')}
+            except Exception:
+                pass
         with db() as cx:
             groups = [dict(r) for r in cx.execute('SELECT * FROM groups ORDER BY id')]
             policies = [dict(r) for r in cx.execute('SELECT * FROM policies ORDER BY principal')]
@@ -1278,10 +1292,12 @@ a:hover{text-decoration:underline}
         <label class="profile-label">آیکن گروه<input name="icon" value="🌐" maxlength="8" placeholder="🌐"></label>
         <label class="profile-label">Address List</label>
         <div class="profile-lists">
-          <div class="profile-list-row"><input name="list_name" placeholder="نام Address List روی میکروتیک" required><button class="secondary" type="button" data-remove-list>×</button></div>
+          <div class="profile-list-row"><input name="list_name" list="router-lists" placeholder="انتخاب از روتر یا درج نام جدید" required><button class="secondary" type="button" data-remove-list>×</button></div>
         </div>
         <div class="profile-actions"><button type="button" class="secondary" data-add-list>+ افزودن Address List</button><button type="submit">ایجاد گروه</button></div>
-        </form></section>'''
+        </form><datalist id="router-lists">'''
+        body += ''.join('<option value="' + escape(name) + '">' for name in known_lists)
+        body += '</datalist></section>'
         active_groups = [g for g in groups if g['options']]
         if active_groups:
             body += f'<section class="card"><h2>پروفایل پیش‌فرض کاربران جدید</h2><form method="post" action="/admin/group/default">{csrf}<div class="grid"><select name="group_id">'
@@ -1292,7 +1308,11 @@ a:hover{text-decoration:underline}
         # Permissions are intentionally based on the RouterOS username, NEVER on IP.
         body += f'<section class="card"><h2>دسترسی کاربران</h2><p class="muted">نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.</p>'
         body += f'<form method="post" action="/admin/user/save">{csrf}<div class="grid">'
-        body += '<label>نام کاربر<input type="text" name="username" placeholder="مثلاً EMSebi1" maxlength="100" autocomplete="off" required></label>'
+        body += '<label>نام کاربر<input type="text" name="username" list="router-users" placeholder="نام کاربری VPN یا HotSpot" maxlength="100" autocomplete="off" required></label>'
+        router_users = sorted(known_users['ppp'] | known_users['hotspot'])[:400]
+        body += '<datalist id="router-users">'
+        body += ''.join('<option value="' + escape(name) + '">' for name in router_users)
+        body += '</datalist>'
         body += '<label>نوع اتصال<select name="service"><option value="ppp">VPN / PPP</option><option value="hotspot">HotSpot</option></select></label></div>'
         body += '<h3>دسترسی به انتخاب گروه‌ها</h3><div class="permission-checks">'
         for group in active_groups:
@@ -1337,7 +1357,7 @@ a:hover{text-decoration:underline}
                      + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
             for option in group['options']:
                 body += (f'<div class="profile-list-row"><input name="list_name" '
-                         f'value="{escape(option["list_name"])}" required>'
+                         f'value="{escape(option["list_name"])}" list="router-lists" required>'
                          '<button type="button" class="secondary" data-remove-list>×</button></div>')
             if not group['options']:
                 body += ('<div class="profile-list-row"><input name="list_name" placeholder="Address List" required>'
@@ -1373,8 +1393,12 @@ a:hover{text-decoration:underline}
             granted = get_policy(principal)
             grants = [g['name'] for g in active_groups
                       if granted['can_change'] and {o['id'] for o in g['options']}.issubset(set(granted['allowed']))]
+            svc = 'hotspot' if principal.startswith('hotspot:') else 'ppp'
             body += ('<div class="online-user"><div><strong>' + escape(user)
-                     + '</strong><div class="permitted">گروه‌های مجاز: '
+                     + '</strong> <button type="button" class="secondary"'
+                     + ' data-grant-user="' + escape(user) + '"'
+                     + ' data-grant-service="' + svc + '">دسترسی</button>'
+                     + '<div class="permitted">گروه‌های مجاز: '
                      + escape('، '.join(grants) or 'تعریف نشده') + '</div></div>'
                      + '<div><div class="meta">' + escape(str(len(connections))) + ' اتصال · '
                      + ips + '</div><div class="chosen">مسیر فعلی: ' + escape(name)
