@@ -383,7 +383,7 @@ def delete_group(group_id):
 def get_policy(principal):
     with db() as cx:
         row = cx.execute('SELECT * FROM policies WHERE principal=?', (principal,)).fetchone()
-    return {'can_change':bool(row['can_change']),'allowed':json.loads(row['allowed'])} if row else {'can_change':False,'allowed':[]}
+    return {'can_change':bool(row['can_change']),'allowed':json.loads(row['allowed'])} if row else {'can_change':True,'allowed':[o['id'] for o in all_options()]}
 
 
 def selection_for(principal):
@@ -712,6 +712,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
+            if path == '/toggle-group':
+                sessions = active_sessions()
+                own = [s for s in sessions if s['ip'] == self.client_ip()]
+                if len({s['principal'] for s in own}) != 1:
+                    raise PermissionError('VPN / HotSpot session not recognized')
+                principal = own[0]['principal']
+                group_id = int(value('group_id'))
+                group = next((g for g in all_groups() if g['id'] == group_id), None)
+                if not group or not group['options']:
+                    raise ValueError('Unknown or empty group')
+                profile_ids = {o['id'] for o in group['options']}
+                old = set(selection_for(principal))
+                chosen = old - profile_ids if profile_ids.issubset(old) else old | profile_ids
+                policy = get_policy(principal)
+                if not policy['can_change'] or not ((chosen ^ old) <= set(policy['allowed'])):
+                    raise PermissionError('This profile is not permitted')
+                set_selection('user:'+principal, principal, sorted(chosen), sessions)
+                return self.redirect('/?updated=1')
             if path == '/toggle':
                 sessions = active_sessions()
                 ip = self.client_ip()
@@ -752,7 +770,19 @@ class Handler(BaseHTTPRequestHandler):
             if not self.admin_name():
                 return self.redirect('/login')
             actor = self.admin_name()
-            if path == '/admin/router':
+            if path == '/admin/group/save':
+                group_id = int(value('group_id')) if value('group_id') else None
+                group_id = save_group(value('name'), values.get('list_name', []), group_id)
+                audit(actor, str(group_id), 'save_group', {'group_name':value('name')})
+            elif path == '/admin/group/default':
+                group_id = int(value('group_id'))
+                set_default_group(group_id)
+                audit(actor, str(group_id), 'set_default_group', {})
+            elif path == '/admin/group/delete':
+                group_id = int(value('group_id'))
+                delete_group(group_id)
+                audit(actor, str(group_id), 'delete_group', {})
+            elif path == '/admin/router':
                 host = value('host').strip()
                 port = int(value('port'))
                 if not (host and len(host)<254 and re.fullmatch(r'[a-zA-Z0-9.:-]+',host) and 1<=port<=65535):
