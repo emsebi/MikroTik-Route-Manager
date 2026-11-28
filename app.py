@@ -333,11 +333,24 @@ def reconcile_all():
 
 
 def poll_loop():
+    # Avoid flooding logs with identical errors while the router is not configured.
+    previous_status = None
     while True:
         try:
-            reconcile_all()
+            if not setting('router_user') or not setting('router_pass'):
+                status = 'waiting-for-credentials'
+                if status != previous_status:
+                    print('RouterOS sync paused: configure credentials under Admin > MikroTik connection.', flush=True)
+            else:
+                reconcile_all()
+                status = None
+                if previous_status is not None:
+                    print('RouterOS sync ready.', flush=True)
         except Exception as exc:
-            print('Background sync warning:', str(exc), flush=True)
+            status = str(exc)
+            if status != previous_status:
+                print('Background sync warning:', status, flush=True)
+        previous_status = status
         time.sleep(30)
 
 
