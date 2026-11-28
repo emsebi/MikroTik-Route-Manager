@@ -77,7 +77,7 @@ class WebTest(unittest.TestCase):
             self.assertIn('انتخاب مسیر',page)
             self.assertIn('پروفایل‌های فعال شما',page)
             self.assertIn('RM-DEFAULT',page)
-            self.assertIn('VPN 1',page)
+            self.assertIn('VPN1',page)
             self.assertIn('action="/toggle-group"',page)
             self.assertIn('href="/login"',page)
             self.assertNotIn('رمز عبور',page)
@@ -117,5 +117,31 @@ class WebTest(unittest.TestCase):
                 self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
             self.assertEqual(rejection.exception.code,400)
             self.assertNotIn(option_id,app.selection_for('ppp:TEST'))
+
+
+    def test_admin_group_editor_plus_and_default_group_controls(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        html = self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertIn('action="/admin/group/save"',html)
+        self.assertIn('data-add-list',html)
+        self.assertIn('action="/admin/group/default"',html)
+        self.assertIn('action="/admin/group/delete"',html)
+        js = self.opener.open(self.url+'/assets/admin.js',timeout=5).read().decode()
+        self.assertIn('data-add-list',js)
+        self.assertIn('profile-list-row',js)
+        csrf = hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        self.post('/admin/group/save',{'csrf':csrf,'name':'Custom VPN',
+              'list_name':['MYVPN1','MYVPN2']})
+        group = next(g for g in app.all_groups() if g['name']=='Custom VPN')
+        self.assertEqual({o['list_name'] for o in group['options']},
+                         {'MYVPN1','MYVPN2'})
+        self.post('/admin/group/default',{'csrf':csrf,'group_id':str(group['id'])})
+        group = next(g for g in app.all_groups() if g['name']=='Custom VPN')
+        self.assertTrue(group['is_default'])
+        self.post('/admin/group/save',{'csrf':csrf,'group_id':str(group['id']),
+             'name':'Fast VPN','list_name':['MYVPN1','MYVPN2','MYVPN3']})
+        self.assertEqual(len(next(g for g in app.all_groups() if g['id']==group['id'])['options']),3)
+        self.post('/admin/group/delete',{'csrf':csrf,'group_id':str(group['id'])})
+        self.assertFalse(any(g['id']==group['id'] for g in app.all_groups()))
 
 if __name__=='__main__': unittest.main()
