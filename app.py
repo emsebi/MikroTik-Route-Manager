@@ -150,8 +150,8 @@ def init_db():
             if not admin_password:
                 admin_password = secrets.token_urlsafe(20)
                 generated = True
-            if len(admin_password)<12 or 'REPLACE' in admin_password.upper():
-                raise RuntimeError('ADMIN_PASSWORD override must be at least 12 characters')
+            if 'REPLACE' in admin_password.upper():
+                raise RuntimeError('ADMIN_PASSWORD override must not use the placeholder value')
             cx.execute('INSERT INTO admins VALUES (?,?)', (admin_name,password_hash(admin_password)))
             if generated:
                 print(f'FIRST START ADMIN LOGIN: username={admin_name} password={admin_password}',flush=True)
@@ -572,8 +572,8 @@ class Handler(BaseHTTPRequestHandler):
                 audit(actor,'defaults','change',{'list':list_name})
             elif path == '/admin/change-password':
                 current, new = value('current'),value('new')
-                if len(new)<12:
-                    raise ValueError('New password must be at least 12 characters')
+                if not new:
+                    raise ValueError('New password cannot be empty')
                 with db() as cx:
                     row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(actor,)).fetchone()
                     if not row or not verify_password(current,row['password_hash']):
@@ -616,8 +616,8 @@ class Handler(BaseHTTPRequestHandler):
                 audit(actor,'online','sync_all',{'count':len(sessions)})
             elif path == '/admin/new-admin':
                 name, pw = value('username').strip(), value('password')
-                if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or len(pw)<12:
-                    raise ValueError('Admin name invalid or password shorter than 12')
+                if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or not pw:
+                    raise ValueError('Invalid admin name or empty password')
                 with db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
                 audit(actor,name,'new_admin',{})
             else:
@@ -760,8 +760,8 @@ a:hover{text-decoration:underline}
         body += f'<div class="grid"><section class="card"><h2>مجوز کاربر آفلاین</h2><form method="post" action="/admin/permission">{csrf}<label>شناسه کامل<input name="principal" placeholder="ppp:EMS1 یا hotspot:User1" required></label><label><input name="can_change" type="checkbox" value="1"> اجازه تغییر</label>'
         for o in options:
             body += f'<label><input type="checkbox" name="allowed" value="{o["id"]}"> {escape(o["group_name"])} / {escape(o["name"])}</label>'
-        body += f'<button>ذخیره مجوز</button></form></section><section class="card"><h2>مدیر جدید</h2><form method="post" action="/admin/new-admin">{csrf}<label>نام کاربری<input name="username" required></label><label>رمز قوی (حداقل ۱۲ کاراکتر)<input type="password" name="password" required></label><button>ایجاد مدیر</button></form></section></div>'
-        body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" minlength="12" required></label><button>تغییر رمز</button></form></section>'
+        body += f'<button>ذخیره مجوز</button></form></section><section class="card"><h2>مدیر جدید</h2><form method="post" action="/admin/new-admin">{csrf}<label>نام کاربری<input name="username" required></label><label>رمز عبور<input type="password" name="password" required></label><button>ایجاد مدیر</button></form></section></div>'
+        body += f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'
         body += '<section class="card"><h2>رویدادهای اخیر</h2><table><tr><th>زمان</th><th>مدیر/کاربر</th><th>هدف</th><th>عملیات</th></tr>'
         for r in auditrows:
             body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
@@ -831,9 +831,9 @@ def cli(argv):
         admin_name = current_admin['username'] if current_admin else 'admin'
         print('MikroTik Route Manager setup')
         print('Administrator:', admin_name)
-        admin_password = getpass.getpass('New admin password (12+ characters): ')
-        if len(admin_password) < 12:
-            parser.error('admin password must have at least 12 characters')
+        admin_password = getpass.getpass('New admin password: ')
+        if not admin_password:
+            parser.error('admin password cannot be empty')
         confirmed = getpass.getpass('Confirm admin password: ')
         if not hmac.compare_digest(admin_password, confirmed):
             parser.error('admin passwords did not match')
@@ -885,8 +885,8 @@ def cli(argv):
         save_settings(**settings)
         print('Router configuration saved. Run check to test connection.')
     elif args.command=='reset-admin':
-        pw=getpass.getpass('New local administrator password (min 12 chars): ')
-        if len(pw)<12: parser.error('password too short')
+        pw=getpass.getpass('New local administrator password: ')
+        if not pw: parser.error('password cannot be empty')
         with db() as cx:
             row=cx.execute('SELECT 1 FROM admins WHERE username=?',(args.user,)).fetchone()
             if not row: parser.error('administrator does not exist')
