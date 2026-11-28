@@ -75,23 +75,66 @@ class WebTest(unittest.TestCase):
                                return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
             page = self.opener.open(self.url+'/',timeout=5).read().decode()
             self.assertIn('انتخاب مسیر',page)
-            self.assertIn('پروفایل‌های فعال شما',page)
+            self.assertIn('پروفایل فعلی شما',page)
             self.assertIn('RM-DEFAULT',page)
             self.assertIn('VPN1',page)
-            self.assertIn('action="/toggle-group"',page)
+            self.assertIn('action="/select-profile"',page)
             self.assertIn('href="/login"',page)
             self.assertNotIn('رمز عبور',page)
 
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
-            saved = self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
-            self.assertIn('تغییر مسیر اعمال شد',saved)
+            saved = self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
+            self.assertIn('پروفایل با موفقیت تغییر کرد',saved)
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
-            self.assertEqual(active_lists,{'RM-DEFAULT','VPN1'})
-            self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
+            self.assertEqual(active_lists,{'VPN1'})
+            self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
-            self.assertEqual(active_lists,{'RM-DEFAULT'})
+            self.assertEqual(active_lists,{'VPN1'})
+
+    def test_protected_profile_requires_correct_password_then_switches(self):
+        with app.db() as cx:
+            gid = cx.execute("SELECT id FROM groups WHERE name='VPN'").fetchone()['id']
+            cx.execute("INSERT INTO options(group_id,name,list_name,is_default) VALUES(?,?,?,0)",
+                       (gid, 'VPN Protected','VPN-P'))
+        app.save_group('Germany',['VPN-P'],gid,require_password=True,
+                       new_password='123456',icon='🔑')
+        sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1','name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), \
+             mock.patch.object(app,'reconcile_session',return_value={
+                'added':[],'removed':[],'unmanaged_overlap':[]}):
+            page=self.opener.open(self.url+'/',timeout=5).read().decode()
+            self.assertIn('Germany',page)
+            self.assertIn('🔑 ورود با رمز',page)
+            self.assertNotIn('123456',page)
+            self.assertIn('نام کاربر',page)
+            csrf=hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            previous=set(app.selection_for('ppp:TEST'))
+            response=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid),
+                                                  'profile_password':'bad'})
+            self.assertIn('رمز پروفایل صحیح نیست',response)
+            self.assertEqual(set(app.selection_for('ppp:TEST')),previous)
+            response=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid),
+                                                  'profile_password':'123456'})
+            self.assertIn('پروفایل با موفقیت تغییر کرد',response)
+            lists={o['list_name'] for o in app.all_options()
+                   if o['id'] in app.selection_for('ppp:TEST')}
+            self.assertEqual(lists,{'VPN-P'})
+            with self.assertRaises(urllib.error.HTTPError) as bypass:
+                self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
+            self.assertEqual(bypass.exception.code,403)
+
+    def test_group_password_does_not_leak_to_admin_html(self):
+        gid=app.save_group('Locked',['LOCKED1'],require_password=True,
+                           new_password='top-secret',icon='🔐')
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+        self.assertIn('نام گروه',page)
+        self.assertIn('رمز گروه',page)
+        self.assertIn('🔐',page)
+        self.assertNotIn('top-secret',page)
+        self.assertTrue(next(g for g in app.all_groups() if g['id']==gid)['requires_password'])
 
     def test_home_without_vpn_explains_connection_and_offers_admin_link(self):
         page = self.opener.open(self.url+'/',timeout=5).read().decode()
@@ -114,7 +157,7 @@ class WebTest(unittest.TestCase):
                                return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
             with self.assertRaises(urllib.error.HTTPError) as rejection:
-                self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
+                self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
             self.assertEqual(rejection.exception.code,400)
             self.assertNotIn(option_id,app.selection_for('ppp:TEST'))
 
