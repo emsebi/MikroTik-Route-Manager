@@ -832,7 +832,9 @@ document.addEventListener('click', function(event) {
       '  /user set [find where name='+quote(username)+'] group='+quote(group)+
           ' password='+quote(password)+' address='+source,
       '}',
-      '/ip service set $emsService port='+String(port)+' address='+source+' disabled=no',
+      ':do { /ip service set $emsService available-from='+source+
+         ' } on-error={ /ip service set $emsService address='+source+' }',
+      '/ip service set $emsService port='+String(port)+' disabled=no',
       ':put "EMSebi REST API ready"'
     ];
     output.value=script.join(String.fromCharCode(10));
