@@ -525,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                     r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
                 if r and verify_password(password, r['password_hash']):
                     return self.redirect('/admin', self.make_cookie(username))
-                return self.send_html(render('<div class="card">نام کاربری یا رمز نادرست است.</div>'),403)
+                return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
             if path == '/select':
@@ -626,11 +626,64 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="/admin">بازگشت</a></p></section>'),400)
 
-    def login_page(self):
-        body = '''<section class="card" style="max-width:430px;margin:35px auto"><h2>ورود مدیر</h2>
-        <form method="post" action="/login"><label>نام کاربری<input name="username" required></label>
-        <label>رمز عبور<input type="password" name="password" required></label><button>ورود</button></form></section>'''
-        self.send_html(render(body,'ورود مدیر'))
+    def login_page(self, error=False):
+        # Standalone, mobile-first login with no external resources.
+        notice = '<div class="error" role="alert">نام کاربری یا رمز عبور صحیح نیست.</div>' if error else ''
+        page = '''<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>ورود مدیریت | MikroTik Route Manager</title>
+<style>
+:root{font-family:Tahoma,"Segoe UI",Arial,sans-serif;color:#17243d;background:#f3f6fb}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:radial-gradient(ellipse at 18% 9%,#e4eeff 0,transparent 46%),#f3f6fb}
+.shell{width:100%;max-width:420px}
+.brand{display:flex;align-items:center;gap:12px;justify-content:center;margin-bottom:26px;direction:ltr}
+.logo{width:44px;height:44px;display:grid;place-items:center;background:linear-gradient(135deg,#2764dd,#133c94);border-radius:14px;color:white;font:bold 18px "Segoe UI",Arial,sans-serif;box-shadow:0 8px 22px #174ba327}
+.brand-name{color:#17243d;font:bold 17px "Segoe UI",Arial,sans-serif;letter-spacing:-.3px}
+.card{background:#fff;border:1px solid #e5ebf4;border-radius:22px;padding:36px;box-shadow:0 18px 48px rgba(19,48,96,.075)}
+.eyebrow{font-size:12px;color:#3365b9;font-weight:700;margin:0 0 7px}
+h1{font-size:24px;margin:0 0 9px;line-height:1.5;letter-spacing:-.4px}
+.intro{color:#6c7b94;font-size:13px;margin:0 0 29px;line-height:1.9}
+label{display:block;color:#34455f;font-size:13px;font-weight:700;margin:0 0 8px}
+.field{margin-bottom:19px}
+input{width:100%;height:47px;border:1px solid #dbe3ee;border-radius:11px;padding:0 14px;font:14px Tahoma,Arial,sans-serif;background:#fdfefe;color:#17243d;outline:none;transition:border-color .15s,box-shadow .15s}
+input:focus{border-color:#3674e8;box-shadow:0 0 0 3px #dceaff}
+input::placeholder{color:#9daac0}
+input[type=password]{direction:ltr;text-align:left}
+button{width:100%;height:49px;border:0;border-radius:11px;color:white;background:#245bd2;font:700 14px Tahoma,Arial,sans-serif;cursor:pointer;box-shadow:0 5px 14px #245bd22d;margin-top:5px}
+button:hover{background:#194cbf}
+button:focus-visible{outline:3px solid #a9c7ff;outline-offset:3px}
+.error{border:1px solid #f2c4c4;background:#fff5f5;color:#a32933;border-radius:10px;padding:11px 13px;font-size:13px;margin-bottom:20px}
+.footer{border-top:1px solid #edf1f7;margin-top:28px;padding-top:18px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:#8591a4}
+a{color:#245bd2;text-decoration:none;font-weight:700}
+a:hover{text-decoration:underline}
+.caption{font-size:12px;color:#98a5b7;text-align:center;margin-top:20px}
+@media(max-width:460px){body{padding:16px 12px}.card{padding:27px 22px;border-radius:18px}h1{font-size:22px}.brand{margin-bottom:19px}}
+</style>
+</head>
+<body>
+<main class="shell">
+<div class="brand"><div class="logo" aria-hidden="true">MR</div><span class="brand-name">MikroTik Route Manager</span></div>
+<section class="card" aria-labelledby="login-title">
+<p class="eyebrow">پنل مدیریت</p>
+<h1 id="login-title">ورود به حساب</h1>
+<p class="intro">برای مدیریت گزینه‌های Address List و دسترسی کاربران وارد شوید.</p>
+<!--LOGIN_ERROR-->
+<form action="/login" method="post">
+<div class="field"><label for="username">نام کاربری</label><input id="username" name="username" type="text" autocomplete="username" placeholder="admin" required autofocus></div>
+<div class="field"><label for="password">رمز عبور</label><input id="password" name="password" type="password" autocomplete="current-password" placeholder="رمز مدیریت" required></div>
+<button type="submit">ورود به پنل مدیریت</button>
+</form>
+<div class="footer"><span>فقط مدیریت Address List</span><a href="/">پنل انتخاب مسیر کاربران</a></div>
+</section>
+<p class="caption">MikroTik Route Manager · Standalone</p>
+</main>
+</body></html>'''
+        self.send_html(page.replace('<!--LOGIN_ERROR-->', notice))
 
     def user_page(self):
         sessions = active_sessions()
