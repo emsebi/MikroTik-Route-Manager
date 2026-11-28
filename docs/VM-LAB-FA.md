@@ -16,7 +16,21 @@
 
 ## اولین ورود
 
-نام مدیر `admin` است. رمز اولیه به‌صورت تصادفی **فقط هنگام اولین اجرا** در لاگ کانتینر ایجاد می‌شود. در Portainer، کانتینر `mikrotik-route-manager` را باز کنید و از بخش **Logs** خط `FIRST START ADMIN LOGIN` را بخوانید. رمز را پس از ورود عوض کنید.
+نام مدیر `admin` است. رمز اولیه به‌صورت تصادفی **فقط هنگام اولین اجرا** در لاگ کانتینر ایجاد می‌شود. برای پیدا کردن سریع آن در ترمینال Docker:
+
+```bash
+docker logs mikrotik-route-manager 2>&1 | grep -m1 'FIRST START ADMIN LOGIN'
+```
+
+اگر لاگ‌های اولین اجرای کانتینر باقی نمانده، بدون حذف اطلاعات پنل می‌توان رمز مدیر را **به‌صورت امن و تعاملی** تغییر داد:
+
+```bash
+docker exec -it mikrotik-route-manager python /app/app.py reset-admin --user admin --password-prompt
+```
+
+رمز جدید حداقل ۱۲ کاراکتر است و هنگام تایپ نشان داده نمی‌شود. هیچ رمز ورود یا رمز RouterOS را در Workflow عمومی GitHub چاپ نکنید.
+
+بعد از ورود رمز را از بخش مدیریت تغییر دهید.
 
 ## اتصال به MikroTik
 
