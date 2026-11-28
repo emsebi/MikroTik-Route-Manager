@@ -1069,8 +1069,12 @@ a:hover{text-decoration:underline}
                     '<div class="warning-notice" role="status">امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. '
                     'مسیر فعال فعلاً قابل تأیید نیست.</div></section>')
             return self.send_html(render(body))
-        groups = [g for g in all_groups() if g['options']]
         selected_set = set(selected)
+        allowed_set = set(policy['allowed']) if policy['can_change'] else set()
+        # Only reveal the current profile and groups explicitly granted to this username.
+        groups = [g for g in all_groups() if g['options'] and (
+            {o['id'] for o in g['options']} == selected_set or
+            {o['id'] for o in g['options']}.issubset(allowed_set))]
         active_groups = [
             g for g in groups if {o['id'] for o in g['options']} == selected_set
         ]
@@ -1099,7 +1103,7 @@ a:hover{text-decoration:underline}
             ids = {o['id'] for o in group['options']}
             is_active = ids == selected_set
             policy_allowed = bool(policy['can_change'] and ids.issubset(set(policy['allowed'])))
-            label = 'فعال ✓' if is_active else ('🔒 رمزدار' if group['requires_password'] else 'انتخاب')
+            label = 'فعال ✓' if is_active else 'انتخاب'
             classes = 'route-choice' + (' selected' if is_active else '')
             group_title = ('<span><span class="name"><span class="profile-icon">'
                            + escape(group['icon']) + '</span> ' + escape(group['name'])
@@ -1110,15 +1114,6 @@ a:hover{text-decoration:underline}
                 control = ('<div class="' + classes + '" aria-disabled="true">' + group_title
                            + '<span class="route-state">'
                            + ('فعال ✓' if is_active else 'بدون مجوز') + '</span></div>')
-            elif group['requires_password']:
-                control = ('<div class="profile-locked"><div class="' + classes + '">'
-                           + group_title + '<span class="route-state">🔒</span></div>'
-                           + '<details class="profile-unlock"><summary aria-label="باز کردن پروفایل با رمز">🔑 ورود با رمز</summary>'
-                           + '<form action="/select-profile" method="post">' + self.csrf_field()
-                           + f'<input type="hidden" name="group_id" value="{group["id"]}">'
-                           + '<label>رمز پروفایل<input type="password" name="profile_password"'
-                           + ' autocomplete="off" required></label>'
-                           + '<button type="submit">فعال‌کردن پروفایل</button></form></details></div>')
             else:
                 control = ('<form class="route-form" action="/select-profile" method="post">'
                            + self.csrf_field()
