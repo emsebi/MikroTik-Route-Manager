@@ -91,7 +91,7 @@ class TestRouteManager(unittest.TestCase):
         app.reconcile_all()
         self.assertTrue(all(any(e['list']=='RM-DEFAULT' and e['address']==s['address']
                                 for e in self.fake.entries) for s in self.fake.sessions))
-        self.assertTrue(app.get_policy('ppp:EMS1')['can_change'])
+        self.assertFalse(app.get_policy('ppp:EMS1')['can_change'])
 
     def test_option_is_removed_when_default_settings_change(self):
         app.reconcile_all()
@@ -180,6 +180,7 @@ class TestRouteManager(unittest.TestCase):
         self.fake.sessions.append({'name':'EMS1','address':'10.8.0.13'})
         app.reconcile_all()
         germany=app.save_group('Germany',['GER1','GER2'],icon='🇩🇪')
+        app.save_user_groups('ppp:EMS1',[germany])
         app.select_profile('user:ppp:EMS1','ppp:EMS1',germany,'',
                            app.active_sessions(),'10.8.0.10')
         self.assertEqual(
@@ -196,6 +197,47 @@ class TestRouteManager(unittest.TestCase):
             {o['list_name'] for o in app.all_options()
              if o['id'] in app.selection_for('ppp:EMS1')},
             {'GER1','GER2'})
+
+    def test_permissions_are_username_based_and_group_edit_updates_access(self):
+        germany=app.save_group('Germany',['DE1','DE2'])
+        iran=app.save_group('Iran',['IR1'])
+        principal=app.user_principal('EMS1')
+        self.assertEqual(principal,'ppp:EMS1')
+        self.assertEqual(app.user_principal('Guest','hotspot'),'hotspot:Guest')
+        app.save_user_groups(principal,[germany,iran])
+        self.assertEqual(
+            {o['list_name'] for o in app.all_options()
+             if o['id'] in app.get_policy(principal)['allowed']},
+            {'DE1','DE2','IR1'})
+        app.save_group('Germany',['DE1','DE2','DE3'],germany)
+        self.assertEqual(
+            {o['list_name'] for o in app.all_options()
+             if o['id'] in app.get_policy(principal)['allowed']},
+            {'DE1','DE2','DE3','IR1'})
+        app.save_user_groups(principal,[iran])
+        self.assertEqual(
+            {o['list_name'] for o in app.all_options()
+             if o['id'] in app.get_policy(principal)['allowed']},
+            {'IR1'})
+        app.save_user_groups(principal,[])
+        self.assertFalse(app.get_policy(principal)['can_change'])
+        app.delete_user_groups(principal)
+        self.assertFalse(app.get_policy(principal)['can_change'])
+        with self.assertRaises(ValueError):
+            app.save_user_groups(principal,[99999])
+        with self.assertRaises(ValueError):
+            app.user_principal('bad name')
+
+    def test_removing_old_group_passwords_does_not_touch_admin_password(self):
+        gid=app.save_group('Old Protected',['OLD-SECURE'],require_password=True,
+                           new_password='old-pass')
+        with app.db() as cx:
+            self.assertTrue(cx.execute('SELECT password_hash FROM groups WHERE id=?',(gid,)).fetchone()['password_hash'])
+        app.init_db()
+        with app.db() as cx:
+            self.assertEqual(cx.execute('SELECT password_hash FROM groups WHERE id=?',(gid,)).fetchone()['password_hash'],'')
+            self.assertTrue(cx.execute('SELECT password_hash FROM admins WHERE username=?',
+                                       ('admin',)).fetchone()['password_hash'])
 
 
 if __name__=='__main__':unittest.main()
