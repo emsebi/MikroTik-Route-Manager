@@ -1121,10 +1121,13 @@ a:hover{text-decoration:underline}
         csrf = self.csrf_field()
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
         groups = all_groups()
-        body = f'<section class="card hero"><h1>مدیریت پروفایل‌های مسیر</h1><p class="muted">هر گروه شامل یک یا چند Address List است. کاربر با یک لمس همه لیست‌های آن گروه را انتخاب می‌کند.</p></section>'
+        body = f'<section class="card hero"><h1>مدیریت پروفایل‌های مسیر</h1><p class="muted">هر گروه یک مسیر مستقل است و شامل یک یا چند Address List می‌شود. رمز و آیکن هر گروه اختیاری است.</p></section>'
         body += f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
-        <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Iran" maxlength="70" required></label>
+        <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
+        <label class="profile-label">آیکن گروه<input name="icon" value="🌐" maxlength="8" placeholder="🌐"></label>
+        <label><input type="checkbox" name="require_password" value="1"> 🔒 برای انتخاب این گروه رمز لازم باشد</label>
+        <label>رمز گروه (اختیاری)<input type="password" name="group_password" autocomplete="new-password" placeholder="فقط اگر تیک رمز فعال است"></label>
         <label class="profile-label">Address List</label>
         <div class="profile-lists">
           <div class="profile-list-row"><input name="list_name" placeholder="نام Address List روی میکروتیک" required><button class="secondary" type="button" data-remove-list>×</button></div>
@@ -1146,6 +1149,9 @@ a:hover{text-decoration:underline}
                      + f'<form method="post" action="/admin/group/save" class="profile-editor">{csrf}'
                      + f'<input type="hidden" name="group_id" value="{group["id"]}">'
                      + f'<label class="profile-label">نام گروه<input name="name" required maxlength="70" value="{escape(group["name"])}"></label>'
+                     + f'<label class="profile-label">آیکن گروه<input name="icon" maxlength="8" value="{escape(group["icon"])}"></label>'
+                     + f'<label><input type="checkbox" name="require_password" value="1" {"checked" if group["requires_password"] else ""}> 🔒 برای انتخاب این گروه رمز لازم باشد</label>'
+                     + '<label>رمز گروه<input type="password" name="group_password" autocomplete="new-password" placeholder="خالی = رمز فعلی بدون تغییر"></label>'
                      + '<label class="profile-label">Address Listهای این گروه</label><div class="profile-lists">')
             for option in group['options']:
                 body += (f'<div class="profile-list-row"><input name="list_name" '
