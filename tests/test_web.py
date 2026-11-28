@@ -75,20 +75,20 @@ class WebTest(unittest.TestCase):
                                return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
             page = self.opener.open(self.url+'/',timeout=5).read().decode()
             self.assertIn('انتخاب مسیر',page)
-            self.assertIn('مسیرهای فعال شما',page)
+            self.assertIn('پروفایل‌های فعال شما',page)
             self.assertIn('RM-DEFAULT',page)
             self.assertIn('VPN 1',page)
-            self.assertIn('action="/toggle"',page)
+            self.assertIn('action="/toggle-group"',page)
             self.assertIn('href="/login"',page)
             self.assertNotIn('رمز عبور',page)
 
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
-            saved = self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+            saved = self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
             self.assertIn('تغییر مسیر اعمال شد',saved)
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'RM-DEFAULT','VPN1'})
-            self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+            self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
             active_lists = {o['list_name'] for o in app.all_options()
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'RM-DEFAULT'})
@@ -107,12 +107,14 @@ class WebTest(unittest.TestCase):
                 (gid,'VPN 2','VPN2')).lastrowid
         sessions = [{'principal':'ppp:TEST','ip':'127.0.0.1',
                      'name':'TEST','kind':'OpenVPN / PPP'}]
+        with app.db() as cx:
+            cx.execute('INSERT INTO policies(principal,can_change,allowed) VALUES(?,?,?)',('ppp:TEST',0,'[]'))
         with mock.patch.object(app,'active_sessions',return_value=sessions), \
              mock.patch.object(app,'reconcile_session',
                                return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
             csrf = hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
             with self.assertRaises(urllib.error.HTTPError) as rejection:
-                self.post('/toggle',{'csrf':csrf,'option_id':str(option_id)})
+                self.post('/toggle-group',{'csrf':csrf,'group_id':str(gid)})
             self.assertEqual(rejection.exception.code,400)
             self.assertNotIn(option_id,app.selection_for('ppp:TEST'))
 
