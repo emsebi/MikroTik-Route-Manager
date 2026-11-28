@@ -3,7 +3,7 @@
 **Author:** Ebrahim Mamani (EMSebi)  
 **GitHub:** https://github.com/emsebi/MikroTik-Route-Manager
 
-**معماری سه حالت مستقل:** [MODULAR-ARCHITECTURE-FA.md](MODULAR-ARCHITECTURE-FA.md) — حالت مدیریت مسیر، حالت Tunnel-only و حالت Full. کنترل IP مجاز پنل برعهده فایروال میکروتیک است و به احراز هویت برنامه اضافه نمی‌شود.
+**معماری نهایی: دو Docker مستقل:** [MODULAR-ARCHITECTURE-FA.md](MODULAR-ARCHITECTURE-FA.md) — Docker مدیریت Address List و کاربران جدا از Docker موتور VLESS/VMess؛ می‌توان فقط یکی را نصب کرد یا هر دو را در حالت Full با ارتباط اختیاری اجرا کرد. برای هرکدام Image، Compose، Volume، لاگ و بروزرسانی مستقل خواهیم داشت. کنترل IP مجاز پنل برعهده فایروال میکروتیک است و به احراز هویت برنامه اضافه نمی‌شود.
 
 ## هدف
 یک پنل پیشرفته برای مدیر و یک صفحه سریع برای کاربر عادی: انتخاب پروفایل اینترنت بدون قطع اتصال VPN/HotSpot، با مدیریت Address Listهای RouterOS و امکان توسعه به DHCP و تونل‌های VLESS/VMess.
