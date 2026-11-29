@@ -1,50 +1,151 @@
 name: Capture actual panel screenshots
 on:
   push:
+    branches: [main]
     paths: ['.github/workflows/docs-screenshots.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   capture:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t screenshot-app .
-      - run: docker run -d --name screenshot-app -p 127.0.0.1:18080:8080 -e ADMIN_PASSWORD=isolated-docs-test-123456 -e MIKROTIK_HOST=127.0.0.1 screenshot-app
-      - run: curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18080/ -o /dev/null
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: |
           python -m pip install playwright
-          python -m playwright install chromium
-      - name: Capture actual browser UI from clean container
+          python -m playwright install --with-deps chromium
+      - name: Capture actual software with isolated example data
         run: |
           python - <<'PY'
-          from playwright.sync_api import sync_playwright
-          import base64
+          import os, tempfile, threading, hashlib, hmac
           from pathlib import Path
-          with sync_playwright() as p:
-              browser = p.chromium.launch(args=['--no-sandbox'])
-              page = browser.new_page(viewport={'width': 1150, 'height': 850}, device_scale_factor=1)
-              page.goto('http://127.0.0.1:18080/', wait_until='networkidle')
-              page.locator('[data-set-lang=en]').first.click()
-              page.screenshot(path='user.png')
-              page.goto('http://127.0.0.1:18080/login', wait_until='networkidle')
-              page.locator('[data-set-lang=en]').first.click()
-              page.locator('#username').fill('admin')
-              page.locator('#password').fill('isolated-docs-test-123456')
-              page.locator('button[type=submit]').click()
-              page.wait_for_load_state('networkidle')
-              page.screenshot(path='admin.png')
-              browser.close()
-          for name in ('user','admin'):
-              raw=base64.b64encode(Path(name+'.png').read_bytes()).decode()
-              for i in range(0,len(raw),3000):
-                  print('SCREEN_'+name.upper()+'_'+str(i//3000)+':'+raw[i:i+3000])
+          from http.server import ThreadingHTTPServer
+          from playwright.sync_api import sync_playwright, expect
+          import app
+          os.environ.pop('ADMIN_PASSWORD',None)
+          os.environ.pop('SESSION_SECRET',None)
+          target=Path('docs/screenshots/current')
+          target.mkdir(parents=True,exist_ok=True)
+          with tempfile.TemporaryDirectory() as directory:
+              app.BASE=Path(directory)
+              app.DB_FILE=app.BASE/'route-manager.sqlite3'
+              app.init_db()
+              groups=[app.save_group('Iran',['DEMO_IRAN'],icon='🇮🇷'),app.save_group('England',['DEMO_UK'],icon='🇬🇧'),app.save_group('Germany',['DEMO_DE'],icon='🇩🇪')]
+              app.set_default_group(groups[0])
+              app.save_user_groups('ppp:DemoUser',groups,groups[0])
+              app.save_user_groups('hotspot:Guest01',[],groups[0])
+              app.save_settings(router_host='192.0.2.1',router_port='443',router_user='demo-api',router_allow_source='192.0.2.10/32')
+              sessions=[{'principal':'ppp:DemoUser','name':'DemoUser','ip':'127.0.0.1','kind':'OpenVPN / PPP','session_id':'demo1'},
+                        {'principal':'ppp:DemoUser','name':'DemoUser','ip':'192.0.2.20','kind':'OpenVPN / PPP','session_id':'demo2'},
+                        {'principal':'hotspot:Guest01','name':'Guest01','ip':'192.0.2.30','kind':'HotSpot','session_id':'demo3'}]
+              app.active_sessions=lambda: sessions
+              app.reconcile_session=lambda sess,selected: {'added':[],'removed':[],'unmanaged_overlap':[]}
+              def fake_router(method,path,payload=None,timeout=8):
+                  if method!='GET': raise RuntimeError('Documentation fixture only')
+                  if path=='ip/firewall/address-list': return [{'list':'DEMO_IRAN'},{'list':'DEMO_UK'},{'list':'DEMO_DE'}]
+                  if path=='ppp/secret': return [{'name':'DemoUser'}]
+                  if path=='ip/hotspot/user': return [{'name':'Guest01'}]
+                  return []
+              app.router_request=fake_router
+              app.set_session_profile('demo','ppp:DemoUser',groups[1],sessions,'127.0.0.1',privileged=True)
+              server=ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+              server.cookie_key=app.session_secret()
+              server.csrf_key=hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
+              threading.Thread(target=server.serve_forever,daemon=True).start()
+              url='http://127.0.0.1:'+str(server.server_port)
+              with sync_playwright() as p:
+                  browser=p.chromium.launch(args=['--no-sandbox'])
+                  page=browser.new_page(viewport={'width':1200,'height':900},device_scale_factor=1)
+                  page.goto(url)
+                  expect(page.locator('form[action="/setup"]')).to_be_visible()
+                  page.screenshot(path=str(target/'setup.png'),full_page=True)
+                  page.locator('input[name=password]').fill('demo-only-password-12345')
+                  page.locator('input[name=confirm]').fill('demo-only-password-12345')
+                  page.locator('form[action="/setup"] button').click()
+                  page.wait_for_url('**/admin')
+                  page.locator('[data-set-lang=en]').first.click()
+                  for tab,name in [('online','admin-online'),('profiles','admin-profiles'),('users','admin-users'),('settings','admin-settings'),('backup','admin-backup')]:
+                      page.locator('[data-admin-tab="'+tab+'"]').click()
+                      expect(page.locator('[data-admin-panel="'+tab+'"]')).to_be_visible()
+                      if tab=='online':
+                          expect(page.locator('.online-route-button.is-active')).to_have_count(3)
+                      page.screenshot(path=str(target/(name+'.png')),full_page=True)
+                  page.goto(url+'/')
+                  for lang in ('en','fa'):
+                      page.locator('[data-set-lang="'+lang+'"]').first.click()
+                      expect(page.locator('.profile-tile.is-active')).to_be_visible()
+                      page.screenshot(path=str(target/('user-'+lang+'.png')),full_page=True)
+                  page.set_viewport_size({'width':390,'height':844})
+                  page.screenshot(path=str(target/'user-mobile.png'),full_page=True)
+                  browser.close()
+              server.shutdown()
           PY
+      - name: Update bilingual README with actual captures
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          blocks={
+            'README.md': '''## Current interface — actual browser captures
+
+          Screenshots from the running application with isolated example data, not a live router or mock artwork.
+
+          ![User panel — English](docs/screenshots/current/user-en.png)
+          ![User panel — Persian](docs/screenshots/current/user-fa.png)
+          ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
+          ![Profile management](docs/screenshots/current/admin-profiles.png)
+          ![User permissions and personal default](docs/screenshots/current/admin-users.png)
+          ![Router setup and script generator](docs/screenshots/current/admin-settings.png)
+          ![Backup and restore](docs/screenshots/current/admin-backup.png)
+          ![First setup](docs/screenshots/current/setup.png)
+
+          [Mobile view](docs/screenshots/current/user-mobile.png)
+
+          ''',
+            'README_FA.md': '''## تصاویر آخرین نسخه پنل
+
+          تصاویر از اجرای واقعی نرم‌افزار در مرورگر با داده‌های آزمایشی تهیه شده‌اند، نه روتر عملیاتی یا تصویر ساختگی.
+
+          ![پنل فارسی کاربر](docs/screenshots/current/user-fa.png)
+          ![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
+          ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online.png)
+          ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles.png)
+          ![دسترسی و پیش‌فرض اختصاصی](docs/screenshots/current/admin-users.png)
+          ![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings.png)
+          ![بکاپ و بازیابی](docs/screenshots/current/admin-backup.png)
+          ![راه‌اندازی اولیه](docs/screenshots/current/setup.png)
+
+          [نمای موبایل](docs/screenshots/current/user-mobile.png)
+
+          '''
+          }
+          for name,block in blocks.items():
+              p=Path(name)
+              s=p.read_text()
+              start='<!-- CURRENT_UI_START -->'
+              end='<!-- CURRENT_UI_END -->'
+              section=start+'\n'+block+end+'\n'
+              if start in s:
+                  s=s.split(start,1)[0]+section+s.split(end,1)[1].lstrip('\n')
+              else:
+                  marker='## Real user interface' if name=='README.md' else '## تصاویر واقعی رابط کاربر'
+                  if marker not in s: s+='\n'+section
+                  else: s=s.replace(marker,section+'\n'+marker,1)
+              p.write_text(s)
+          PY
+      - name: Publish captures to main if source is unchanged
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/screenshots/current README.md README_FA.md
+          git diff --cached --quiet && exit 0
+          git commit -m "Refresh actual EMS Route Manager interface screenshots"
+          git push origin HEAD:main
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: panel-screenshots
-          path: |
-            user.png
-            admin.png
+          name: current-panel-screenshots
+          path: docs/screenshots/current/
