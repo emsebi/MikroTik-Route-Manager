@@ -133,6 +133,9 @@ def init_db():
         CREATE TABLE IF NOT EXISTS user_defaults (
           principal TEXT PRIMARY KEY REFERENCES policies(principal) ON DELETE CASCADE,
           group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS session_selections (
+          principal TEXT NOT NULL, ip TEXT NOT NULL, session_id TEXT NOT NULL DEFAULT '',
+          selected TEXT NOT NULL, PRIMARY KEY(principal,ip,session_id));
         CREATE TABLE IF NOT EXISTS selections (
           principal TEXT PRIMARY KEY, selected TEXT NOT NULL DEFAULT '[]');
         CREATE TABLE IF NOT EXISTS audit (
@@ -278,12 +281,12 @@ def active_sessions():
         ip = normalize_address(item.get('address', ''))
         name = item.get('name', '')
         if ip and name:
-            sessions.append({'principal':'ppp:'+name, 'ip':ip, 'name':name, 'kind':'OpenVPN / PPP'})
+            sessions.append({'principal':'ppp:'+name, 'ip':ip, 'name':name, 'kind':'OpenVPN / PPP', 'session_id':str(item.get('.id',''))})
     for item in hotspot or []:
         ip = normalize_address(item.get('address', ''))
         name = item.get('user') or item.get('name')
         if ip and name:
-            sessions.append({'principal':'hotspot:'+name, 'ip':ip, 'name':name, 'kind':'HotSpot'})
+            sessions.append({'principal':'hotspot:'+name, 'ip':ip, 'name':name, 'kind':'HotSpot', 'session_id':str(item.get('.id',''))})
     return sessions
 
 
@@ -401,8 +404,8 @@ def save_group(name, list_names, group_id=None, require_password=None, new_passw
                     added_ids.add(oid)
             removed_ids = {r['id'] for r in removed_rows}
             if added_ids or removed_ids:
-                for table,field in (('selections','selected'),('policies','allowed')):
-                    rows = cx.execute(f'SELECT principal,{field} FROM {table}').fetchall()
+                for table,field in (('selections','selected'),('policies','allowed'),('session_selections','selected')):
+                    rows = cx.execute(f'SELECT rowid AS row_key,{field} FROM {table}').fetchall()
                     for row in rows:
                         current = set(json.loads(row[field]))
                         belonged_to_group = bool(old_ids) and old_ids.issubset(current)
@@ -410,8 +413,8 @@ def save_group(name, list_names, group_id=None, require_password=None, new_passw
                         if belonged_to_group:
                             changed.update(added_ids)
                         if changed != current:
-                            cx.execute(f'UPDATE {table} SET {field}=? WHERE principal=?',
-                                       (json.dumps(sorted(changed)),row['principal']))
+                            cx.execute(f'UPDATE {table} SET {field}=? WHERE rowid=?',
+                                       (json.dumps(sorted(changed)),row['row_key']))
         return group_id
 
 
@@ -438,13 +441,13 @@ def delete_group(group_id):
             _remove_owned_address_list_records([r['list_name'] for r in old])
             removed_ids = {r['id'] for r in old}
             cx.execute('DELETE FROM groups WHERE id=?',(group_id,))
-            for table,field in (('selections','selected'),('policies','allowed')):
-                for row in cx.execute(f'SELECT principal,{field} FROM {table}').fetchall():
+            for table,field in (('selections','selected'),('policies','allowed'),('session_selections','selected')):
+                for row in cx.execute(f'SELECT rowid AS row_key,{field} FROM {table}').fetchall():
                     current = set(json.loads(row[field]))
                     new = current - removed_ids
                     if current != new:
-                        cx.execute(f'UPDATE {table} SET {field}=? WHERE principal=?',
-                                   (json.dumps(sorted(new)),row['principal']))
+                        cx.execute(f'UPDATE {table} SET {field}=? WHERE rowid=?',
+                                   (json.dumps(sorted(new)),row['row_key']))
             if any(r['is_default'] for r in old):
                 cx.execute('UPDATE options SET is_default=1 WHERE group_id=?',
                            (fallback['group_id'],))
@@ -490,15 +493,17 @@ def save_user_groups(principal, group_ids, default_group_id=None):
                 cx.execute('DELETE FROM user_defaults WHERE principal=?',(principal,))
             if old_id != default_group_id:
                 cx.execute('DELETE FROM selections WHERE principal=?',(principal,))
+                cx.execute('DELETE FROM session_selections WHERE principal=?',(principal,))
     return allowed_options
 
 
 def delete_user_groups(principal):
     if not re.fullmatch(r'(ppp|hotspot):[^\s:]{1,100}', principal):
         raise ValueError('Invalid MikroTik user identity')
-    with db() as cx:
+    with ROUTER_LOCK, db() as cx:
         cx.execute('DELETE FROM policies WHERE principal=?',(principal,))
         cx.execute('DELETE FROM selections WHERE principal=?',(principal,))
+        cx.execute('DELETE FROM session_selections WHERE principal=?',(principal,))
 
 
 def selection_for(principal):
@@ -514,6 +519,47 @@ def selection_for(principal):
         personal = [r['id'] for r in cx.execute('SELECT o.id FROM options o JOIN user_defaults d ON d.group_id=o.group_id WHERE d.principal=? ORDER BY o.id',(principal,))]
         return personal or defaults
 
+
+def session_key(sess):
+    return (sess['principal'],sess['ip'],str(sess.get('session_id','')))
+
+def session_selection(sess):
+    with db() as cx:
+        row=cx.execute('SELECT selected FROM session_selections WHERE principal=? AND ip=? AND session_id=?',session_key(sess)).fetchone()
+        if row:
+            return json.loads(row['selected'])
+    return selection_for(sess['principal'])
+
+def set_session_profile(actor, principal, group_id, sessions, ip, privileged=False):
+    """Only the selected active IP is changed. Siblings retain their effective profile."""
+    with ROUTER_LOCK:
+        own=[x for x in sessions if x['principal']==principal and x['ip']==ip]
+        if len(own)!=1 or len({x['principal'] for x in sessions if x['ip']==ip})!=1:
+            raise ValueError('No unique active connection for this address')
+        sess=own[0]
+        if privileged:
+            group=next((g for g in all_groups() if g['id']==group_id and g['options']),None)
+            if not group: raise ValueError('Profile not found')
+            target=sorted(o['id'] for o in group['options'])
+        else:
+            target=authorize_profile(principal,group_id)
+        old=session_selection(sess)
+        siblings=[(session_key(x),session_selection(x)) for x in sessions if x['principal']==principal and x['ip']!=ip]
+        try:
+            result=reconcile_session(sess,target)
+        except Exception:
+            try: reconcile_session(sess,old)
+            except Exception: pass
+            raise
+        with db() as cx:
+            if privileged:
+                cx.execute('INSERT OR IGNORE INTO policies(principal,can_change,allowed) VALUES(?,0,?)',(principal,'[]'))
+            for key,choice in siblings:
+                cx.execute('INSERT OR IGNORE INTO session_selections VALUES(?,?,?,?)',(*key,json.dumps(choice)))
+            cx.execute('INSERT INTO session_selections VALUES(?,?,?,?) ON CONFLICT(principal,ip,session_id) DO UPDATE SET selected=excluded.selected',(*session_key(sess),json.dumps(target)))
+            cx.execute('INSERT INTO selections VALUES(?,?) ON CONFLICT(principal) DO UPDATE SET selected=excluded.selected',(principal,json.dumps(target)))
+        audit(actor,principal,'set_session_profile',{'ip':ip,'before':old,'after':target,'sync':result})
+        return [result]
 
 def audit(actor, target, action, details):
     with db() as cx:
@@ -537,13 +583,7 @@ def authorize_profile(principal, group_id, password='', ip=''):
 
 def select_profile(actor, principal, group_id, password, sessions, ip):
     """Switch exactly one profile: old app-owned list entries are removed."""
-    target = authorize_profile(principal,group_id,password,ip)
-    if set(selection_for(principal)) == set(target):
-        with db() as cx:
-            cx.execute('INSERT INTO selections(principal,selected) VALUES(?,?) ON CONFLICT(principal) DO UPDATE SET selected=excluded.selected',(principal,json.dumps(target)))
-        return []
-    return set_selection(actor,principal,target,sessions,privileged=True)
-
+    return set_session_profile(actor,principal,group_id,sessions,ip)
 
 
 def reconcile_session(sess, selected):
@@ -587,11 +627,8 @@ def reconcile_session(sess, selected):
 
 def apply_for_principal(principal, sessions):
     with ROUTER_LOCK:
-        chosen = selection_for(principal)
         target = [s for s in sessions if s['principal'] == principal]
-        if not target:
-            return []
-        return [reconcile_session(s, chosen) for s in target]
+        return [reconcile_session(s, session_selection(s)) for s in target]
 
 
 def reconcile_all():
@@ -603,8 +640,14 @@ def reconcile_all():
         return 0
     sessions = active_sessions()
     current = {(s['principal'],s['ip']) for s in sessions}
+    active_keys={session_key(s) for s in sessions}
     managed_names = {o['list_name'] for o in opts}
     with ROUTER_LOCK:
+        with db() as cx:
+            for row in cx.execute('SELECT principal,ip,session_id FROM session_selections').fetchall():
+                key=tuple(row)
+                if key not in active_keys:
+                    cx.execute('DELETE FROM session_selections WHERE principal=? AND ip=? AND session_id=?',key)
         records = router_request('GET', 'ip/firewall/address-list') or []
         for e in records:
             comment = e.get('comment','')
@@ -675,6 +718,7 @@ def _set_selection(actor, principal, chosen_ids, sessions, privileged=False, reg
         if register:
             cx.execute('INSERT OR IGNORE INTO policies(principal,can_change,allowed) VALUES(?,0,?)',(principal,'[]'))
         cx.execute('INSERT INTO selections(principal,selected) VALUES(?,?) ON CONFLICT(principal) DO UPDATE SET selected=excluded.selected', (principal, json.dumps(sorted(chosen_ids))))
+        cx.execute('DELETE FROM session_selections WHERE principal=?',(principal,))
     audit(actor, principal, 'set_selection', {'before':old,'after':chosen_ids,'sync':results})
     return results
 
@@ -1052,7 +1096,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                       and {o['id'] for o in g['options']}.issubset(allowed)]
             if not groups:
                 return self.send_hotspot_widget('',False)
-            selected = set(selection_for(principal))
+            selected = set(session_selection(own[0]))
             cards = []
             for g in groups:
                 is_active = {o['id'] for o in g['options']} == selected
@@ -1280,13 +1324,13 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 audit(actor,principal,'save_user_groups',{'group_ids':group_ids,'allowed_options':allowed,'default_group_id':personal})
             elif path == '/admin/user/route':
                 principal = value('principal').strip()
-                if not re.fullmatch(r'(ppp|hotspot):[^\\s:]{1,100}',principal):
+                if not re.fullmatch(r'(ppp|hotspot):[^\s:]{1,100}',principal):
                     raise ValueError('Invalid user identity')
                 group_id = int(value('group_id'))
                 group = next((g for g in all_groups() if g['id']==group_id and g['options']),None)
                 if not group:
                     raise ValueError('Profile not found')
-                set_selection(actor,principal,[o['id'] for o in group['options']],active_sessions(),privileged=True,register=True)
+                set_session_profile(actor,principal,group_id,active_sessions(),value('ip'),privileged=True)
             elif path == '/admin/user/delete':
                 principal = value('principal').strip()
                 delete_user_groups(principal)
@@ -1477,11 +1521,13 @@ a:hover{text-decoration:underline}
                     '<p class="muted">IP فعلی: <code>' + escape(ip) + '</code></p></section>')
             return self.send_html(render(body))
         principal = own[0]['principal']
-        selected = selection_for(principal)
+        selected = session_selection(own[0])
         policy = get_policy(principal)
         options = all_options()
         try:
-            synced = apply_for_principal(principal, sessions)
+            with ROUTER_LOCK:
+                selected = session_selection(own[0])
+                synced = [reconcile_session(own[0],selected)]
         except Exception:
             body = ('<section class="card hero"><h1>انتخاب مسیر</h1>'
                     '<p class="muted">کاربر: ' + escape(own[0]['name']) + '</p>'
@@ -1710,12 +1756,6 @@ a:hover{text-decoration:underline}
         for sess in sessions:
             user_sessions.setdefault(sess['principal'],[]).append(sess)
         for principal, connections in user_sessions.items():
-            selected_ids = set(selection_for(principal))
-            active_names = [
-                g['name'] for g in groups if g['options']
-                and {o['id'] for o in g['options']} == selected_ids
-            ]
-            name = active_names[0] if active_names else 'بدون پروفایل'
             user = connections[0]['name']
             ips = '، '.join(escape(x['ip']) for x in connections)
             granted = get_policy(principal)
@@ -1729,12 +1769,16 @@ a:hover{text-decoration:underline}
                      + '<div class="permitted">گروه‌های مجاز: '
                      + escape('، '.join(grants) or 'تعریف نشده') + '</div></div>'
                      + '<div><div class="meta">' + escape(str(len(connections))) + ' اتصال · '
-                     + ips + '</div><div class="chosen">مسیر فعلی: ' + escape(name)
-                     + '</div>'
-                     + f'<form method="post" action="/admin/user/route">{csrf}<input type="hidden" name="principal" value="{escape(principal)}">'
-                     + '<label>تغییر مسیر کاربر<select name="group_id" required>'
-                     + ''.join(f'<option value="{g["id"]}" {"selected" if {o["id"] for o in g["options"]}==selected_ids else ""}>{escape(g["name"])}</option>' for g in active_groups)
-                     + '</select></label><button type="submit">اعمال مسیر</button></form></div></div>')
+                     + ips + '</div>')
+            for conn in connections:
+                selected_ids=set(session_selection(conn))
+                name=next((g['name'] for g in active_groups if {o['id'] for o in g['options']}==selected_ids),'بدون پروفایل')
+                body += ('<div class="chosen">'+escape(conn['ip'])+' · '+escape(name)+'</div>'
+                         + f'<form method="post" action="/admin/user/route">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><input type="hidden" name="ip" value="{escape(conn["ip"])}">'
+                         + '<label>تغییر مسیر کاربر<select name="group_id" required>'
+                         + ''.join(f'<option value="{g["id"]}" {"selected" if {o["id"] for o in g["options"]}==selected_ids else ""}>{escape(g["name"])}</option>' for g in active_groups)
+                         + '</select></label><button type="submit">اعمال مسیر</button></form>')
+            body += '</div></div>'
         body += '</div></section>'
         online = body
         body = f'<section class="card"><h2>تغییر رمز ورود مدیر فعلی</h2><form method="post" action="/admin/change-password">{csrf}<label>رمز فعلی<input type="password" name="current" required></label><label>رمز جدید<input type="password" name="new" required></label><button>تغییر رمز</button></form></section>'

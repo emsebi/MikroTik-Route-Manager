@@ -54,9 +54,9 @@ A lightweight, standalone self-service web panel for RouterOS 7 PPP/OpenVPN and 
 ## Features
 
 - Simple user page: no second login for recognized active VPN/HotSpot sessions.
-- One active profile per username, with multiple Address Lists per profile.
+- One active profile per connection, with multiple Address Lists per profile.
 - Default profile, per-user allowed profiles, icons and administrator overrides.
-- Automatic synchronization across active sessions of the same username.
+- Independent active routes per connection IP; permissions remain username-based.
 - RouterOS HTTPS REST settings and configuration script generation.
 - Persian/English interface; single Python container with SQLite.
 - Only application-owned static Address List entries are managed.
@@ -83,14 +83,14 @@ See the [Persian installation guide](README_FA.md#۶-ساخت-image-برای-م�
 
 ## User experience
 
-Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. Unregistered users always follow the current global default. The same username can have multiple active sessions; the saved choice follows the username, not a particular IP. If no permissions are registered, the user can only see the current/default profile.
+Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. Unregistered users always follow the current global default. Simultaneous connections with the same username can use different profiles. The last choice is the starting profile for a new connection; existing sessions remain independent. If no permissions are registered, the user can only see the current/default profile.
 
 ## Administrator experience
 
 - Create, edit and delete named profiles with icons and one or more Address Lists. Existing router list names can be suggested.
 - Choose the global default for unregistered users; registered users keep their last selected profile. new installations use EMS-DEFAULT, while older installations preserve existing settings.
 - Grant individual PPP or HotSpot usernames access to selected profiles. Set a personal default separately from self-service permissions. An explicit default change resets the saved selection; otherwise the last route persists.
-- Change an online user's route directly from the admin panel across all active sessions, without granting additional self-service permissions.
+- Change an online user's route directly from the admin panel for a selected connection IP, without granting additional self-service permissions.
 - Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
 - Change the administrator password and use the setup command again when needed.
 

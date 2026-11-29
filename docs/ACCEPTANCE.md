@@ -4,10 +4,10 @@ Source of truth for the first release. Preserve existing features on every chang
 
 ## Required
 - [x] Single lightweight Docker; separate data volume; FA/EN mobile user UI; EMS branding.
-- [x] PPP/OpenVPN/HotSpot user identity and one profile with multiple Address Lists; no extra user login.
-- [x] Global default for unregistered usernames; remember last selection across IP changes.
+- [x] PPP/OpenVPN/HotSpot user identity and one profile per connection with multiple Address Lists; no extra user login.
+- [x] Global default for unregistered usernames; remember last selection for new connections; simultaneous active sessions stay independent.
 - [x] Personal default selection independent of allowed profile checkboxes; explicit change resets saved selection; unchanged default preserves last choice.
-- [x] Admin can change an online user's profile for all active sessions; no grant of self-service access; register previously unregistered user on successful override.
+- [x] Admin can change an online user's profile independently per connection IP; no grant of self-service access; register previously unregistered user on successful override.
 - [x] Admin tabs; user grants, profile editing, router list suggestions and copyable REST bootstrap.
 - [x] Fresh web setup, ems-list console recovery, Linux install/update/reset and configurable port.
 - [x] Bilingual README, supplied screenshots, Reymit and Telegram links.

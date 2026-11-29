@@ -248,27 +248,33 @@ class TestRouteManager(unittest.TestCase):
             x for x in app.all_groups() if x['id']==gid)['options']],['A1'])
 
 
-    def test_same_vpn_username_two_ips_share_one_exclusive_profile(self):
+    def test_same_vpn_username_two_ips_keep_independent_profiles(self):
         self.fake.sessions.append({'name':'EMS1','address':'10.8.0.13'})
         app.reconcile_all()
         germany=app.save_group('Germany',['GER1','GER2'],icon='🇩🇪')
-        app.save_user_groups('ppp:EMS1',[germany])
-        app.select_profile('user:ppp:EMS1','ppp:EMS1',germany,'',
-                           app.active_sessions(),'10.8.0.10')
-        self.assertEqual(
-            {e['address'] for e in self.fake.entries if e['list']=='GER1'},
-            {'10.8.0.10','10.8.0.13'})
-        for ip in ('10.8.0.10','10.8.0.13'):
-            self.assertEqual(
-                {e['list'] for e in self.fake.entries if e['address']==ip},
-                {'GER1','GER2'})
-        self.assertEqual(
-            {e['list'] for e in self.fake.entries if e['address']=='10.8.0.11'},
-            {'EMS-DEFAULT','vpn-1','iran-1'})
-        self.assertEqual(
-            {o['list_name'] for o in app.all_options()
-             if o['id'] in app.selection_for('ppp:EMS1')},
-            {'GER1','GER2'})
+        england=app.save_group('England',['UK1'])
+        app.save_user_groups('ppp:EMS1',[germany,england])
+        app.select_profile('user:ppp:EMS1','ppp:EMS1',germany,'',app.active_sessions(),'10.8.0.10')
+        app.reconcile_all()
+        def lists(ip):
+            return {e['list'] for e in self.fake.entries if e['address']==ip}
+        self.assertEqual(lists('10.8.0.10'),{'GER1','GER2'})
+        self.assertEqual(lists('10.8.0.13'),{'EMS-DEFAULT','vpn-1','iran-1'})
+        app.select_profile('user:ppp:EMS1','ppp:EMS1',england,'',app.active_sessions(),'10.8.0.13')
+        app.reconcile_all()
+        self.assertEqual(lists('10.8.0.10'),{'GER1','GER2'})
+        self.assertEqual(lists('10.8.0.13'),{'UK1'})
+        app.save_group('England',['UK1','UK2'],england)
+        app.reconcile_all()
+        self.assertEqual(lists('10.8.0.13'),{'UK1','UK2'})
+        self.assertEqual(lists('10.8.0.10'),{'GER1','GER2'})
+        self.fake.sessions.pop()
+        app.reconcile_all()
+        self.assertEqual(lists('10.8.0.13'),set())
+        self.fake.sessions.append({'name':'EMS1','address':'10.8.0.14'})
+        app.reconcile_all()
+        self.assertEqual(lists('10.8.0.14'),{'UK1','UK2'})
+        self.assertEqual(lists('10.8.0.10'),{'GER1','GER2'})
 
     def test_permissions_are_username_based_and_group_edit_updates_access(self):
         germany=app.save_group('Germany',['DE1','DE2'])
