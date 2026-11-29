@@ -1,0 +1,35 @@
+name: Architecture smoke tests
+on:
+  push:
+    paths: ['app.py','Dockerfile','ems_list.py','ems-list','.github/workflows/architecture-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'arm64'
+      - uses: docker/setup-buildx-action@v3
+      - name: Build test image only
+        run: docker buildx build --platform linux/${{ matrix.arch }} --load -t ems-route-arch-test .
+      - name: Check fresh setup and console
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name route-arch-test -p 127.0.0.1:18088:8080 ems-route-arch-test
+          trap 'docker rm -f route-arch-test >/dev/null' EXIT
+          curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18088/healthz
+          curl -fsS http://127.0.0.1:18088/ | grep -q 'action="/setup"'
+          docker exec route-arch-test ems-list show
+          printf '0\n' | docker exec -i route-arch-test ems-list
+          docker exec route-arch-test python -c 'import app; assert app.setup_pending()'
+          docker image inspect ems-route-arch-test --format 'Architecture: {{.Architecture}}, uncompressed image bytes: {{.Size}}'
+          echo 'No image archive produced or published.'
