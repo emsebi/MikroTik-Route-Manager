@@ -1241,12 +1241,14 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 if policy not in ('read','write'):
                     raise ValueError('Invalid RouterOS API access level')
                 source = value('api_source').strip()
+                if source and '/' not in source:
+                    source += '/32'
                 if source:
                     try:
                         network = ipaddress.ip_network(source, strict=False)
                     except ValueError as exc:
                         raise ValueError('Invalid panel source CIDR') from exc
-                    if network.version != 4 or '/' not in source:
+                    if network.version != 4 or network.prefixlen == 0:
                         raise ValueError('Panel source must be an IPv4 CIDR')
                 updates.update({'router_api_group':group,'router_api_policy':policy,
                                 'router_allow_source':source})
