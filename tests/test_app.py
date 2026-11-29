@@ -166,6 +166,30 @@ class TestRouteManager(unittest.TestCase):
         with patch.dict(os.environ, {'PANEL_BIND':'192.0.2.20','PANEL_API_SOURCE':'198.51.100.5/32'}):
             self.assertEqual(app.default_panel_source(),'198.51.100.5/32')
 
+    def test_personal_default_and_online_admin_override(self):
+        a=app.save_group('Personal',['PERSONAL_A'])
+        b=app.save_group('Override',['PERSONAL_B'])
+        principal='ppp:EMS1'
+        app.save_user_groups(principal,[a],a)
+        def lists():
+            return {o['list_name'] for o in app.all_options() if o['id'] in app.selection_for(principal)}
+        self.assertEqual(lists(),{'PERSONAL_A'})
+        target=[o['id'] for o in app.all_options() if o['list_name']=='PERSONAL_B']
+        app.set_selection('admin',principal,target,app.active_sessions(),privileged=True,register=True)
+        self.assertEqual(lists(),{'PERSONAL_B'})
+        self.assertEqual({e['list'] for e in self.fake.entries if e['address']=='10.8.0.10'},{'PERSONAL_B'})
+        self.assertFalse(set(target).issubset(set(app.get_policy(principal)['allowed'])))
+        self.fake.sessions[0]['address']='10.8.0.99'
+        app.reconcile_all()
+        self.assertEqual({e['list'] for e in self.fake.entries if e['address']=='10.8.0.99'},{'PERSONAL_B'})
+        app.save_user_groups(principal,[a],a)
+        self.assertEqual(lists(),{'PERSONAL_B'})
+        app.save_user_groups(principal,[a],0)
+        self.assertNotEqual(lists(),{'PERSONAL_B'})
+        app.set_selection('admin','ppp:EMS2',target,app.active_sessions(),privileged=True,register=True)
+        self.assertEqual(app.selection_for('ppp:EMS2'),target)
+        self.assertFalse(app.get_policy('ppp:EMS2')['can_change'])
+
     def test_password_hash(self):
         rec = app.password_hash('super-strong')
         self.assertTrue(app.verify_password('super-strong',rec))

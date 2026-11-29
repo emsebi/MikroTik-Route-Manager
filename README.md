@@ -89,7 +89,8 @@ Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies th
 
 - Create, edit and delete named profiles with icons and one or more Address Lists. Existing router list names can be suggested.
 - Choose the global default for unregistered users; registered users keep their last selected profile. new installations use EMS-DEFAULT, while older installations preserve existing settings.
-- Grant individual PPP or HotSpot usernames access to selected profiles. Search online users and open their permissions directly.
+- Grant individual PPP or HotSpot usernames access to selected profiles. Set a personal default separately from self-service permissions. An explicit default change resets the saved selection; otherwise the last route persists.
+- Change an online user's route directly from the admin panel across all active sessions, without granting additional self-service permissions.
 - Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
 - Change the administrator password and use the setup command again when needed.
 
@@ -113,6 +114,8 @@ docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager
 Select linux/amd64 for x86-64/CHR. For RouterOS container deployment, enable the container package and mode, choose an isolated VETH network, mount persistent /data storage and allow only the required traffic. See the [full Persian guide](README_FA.md) for RouterOS commands and additional CLI examples. Export a Docker image using docker save, not docker export.
 
 ## Status
+
+[Release acceptance checklist](docs/ACCEPTANCE.md)
 
 Lab deployment and REST connection have been tested; production use and real group switching require controlled integration tests.
 
