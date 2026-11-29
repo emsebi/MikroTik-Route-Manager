@@ -1,5 +1,7 @@
 # EMSebi · MikroTik Route Manager
 
+[English](README.md) | **فارسی**
+
 **Author:** Ebrahim Mamani · **Project:** EMSebi  
 **GitHub:** https://github.com/emsebi/MikroTik-Route-Manager  
 **نقشه کامل توسعه:** [ROADMAP-FA.md](docs/ROADMAP-FA.md)
@@ -231,3 +233,8 @@ docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager
 - REST API: https://manual.mikrotik.com/docs/developer-guides/rest-api/
 - Container: https://manual.mikrotik.com/docs/containers/
 - Address Lists: https://manual.mikrotik.com/docs/ip-firewall/address-lists/
+
+## حمایت مالی و ارتباط
+
+- [حمایت ریالی](https://reymit.ir/EMSebi)
+- [تلگرام @EMSebi](https://t.me/EMSebi)
