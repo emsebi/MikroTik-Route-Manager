@@ -94,6 +94,10 @@ Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies th
 - Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
 - Change the administrator password and use the setup command again when needed.
 
+## Profile backup and restore
+
+The Backup tab exports and restores profile definitions, user permissions, personal defaults and last selections as JSON. Administrator passwords and router credentials are excluded. Restoring replaces profile data for the configured router after explicit confirmation; the next sync applies the restored routes. Keep the file private. This is not an encrypted full database backup.
+
 ## Data and security
 
 The SQLite database resides at `/data/route-manager.sqlite3`. Back up the volume separately from the image. The router API credential is stored in the database, so keep the volume and backups private. RouterOS write permission is not restricted to Address Lists; restrict the dedicated API account and service by source IP and firewall. Never paste a generated service restriction before checking the source address. Use a trusted certificate or a configured CA bundle for TLS verification.

@@ -190,6 +190,24 @@ class TestRouteManager(unittest.TestCase):
         self.assertEqual(app.selection_for('ppp:EMS2'),target)
         self.assertFalse(app.get_policy('ppp:EMS2')['can_change'])
 
+    def test_profile_backup_roundtrip_and_invalid_restore_is_atomic(self):
+        gid=app.save_group('Backup profile',['BACKUP_TEST'])
+        app.save_user_groups('ppp:EMS1',[gid],gid)
+        app.save_settings(router_pass='private-router-secret')
+        snap=app.export_profile_backup()
+        raw=app.json.dumps(snap)
+        self.assertNotIn('private-router-secret',raw)
+        self.assertNotIn('password_hash',raw)
+        app.save_group('Temporary profile',['TEMP_TEST'])
+        app.restore_profile_backup(raw)
+        self.assertEqual(app.export_profile_backup(),snap)
+        self.assertEqual(app.setting('router_pass'),'private-router-secret')
+        broken=app.json.loads(raw)
+        broken['options'][0]['group_id']=999999
+        with self.assertRaises(ValueError):
+            app.restore_profile_backup(app.json.dumps(broken))
+        self.assertEqual(app.export_profile_backup(),snap)
+
     def test_password_hash(self):
         rec = app.password_hash('super-strong')
         self.assertTrue(app.verify_password('super-strong',rec))

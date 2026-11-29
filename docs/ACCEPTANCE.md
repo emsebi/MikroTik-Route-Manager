@@ -19,6 +19,7 @@ Source of truth for the first release. Preserve existing features on every chang
 ## Earlier ideas / additional scope (not implemented yet)
 - [ ] LAN/DHCP device identification with anti-spoofing controls.
 - [ ] Multiple routers, per-router policies.
-- [ ] Backup/restore UI.
+- [x] Profile/permission backup and restore UI (JSON, excludes credentials; automated acceptance pending).
+- [ ] Full encrypted database backup/restore.
 - [ ] Per-route usage statistics.
 Routing, NAT, mangle, forwarding and all tunnel engines are outside this project.
