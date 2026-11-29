@@ -35,6 +35,37 @@ Use a dedicated REST API account, HTTPS, source-IP restrictions and trusted cert
 
 See the [Persian installation guide](README_FA.md#۶-ساخت-image-برای-میکروتیک-و-انتقال-از-dockerportainer) for architecture-specific image archives and RouterOS container deployment. Hardware compatibility and real Address List switching require validation on your router.
 
+## User experience
+
+Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. The same username can have multiple active sessions; the saved choice follows the username, not a particular IP. If no permissions are registered, the user can only see the current/default profile.
+
+## Administrator experience
+
+- Create, edit and delete named profiles with icons and one or more Address Lists. Existing router list names can be suggested.
+- Choose the default profile for new users; new installations use EMS-DEFAULT, while older installations preserve existing settings.
+- Grant individual PPP or HotSpot usernames access to selected profiles. Search online users and open their permissions directly.
+- Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
+- Change the administrator password and use the setup command again when needed.
+
+## Data and security
+
+The SQLite database resides at `/data/route-manager.sqlite3`. Back up the volume separately from the image. The router API credential is stored in the database, so keep the volume and backups private. RouterOS write permission is not restricted to Address Lists; restrict the dedicated API account and service by source IP and firewall. Never paste a generated service restriction before checking the source address. Use a trusted certificate or a configured CA bundle for TLS verification.
+
+The app only removes its own static entries (EMSebi or legacy RouteMgr ownership comments); manual or dynamic entries remain untouched. Existing dynamic memberships can still match router policies. The panel does not change routing rules. User identification requires preserving the client IP: shared SNAT is not supported.
+
+## CLI and image export
+
+```bash
+docker exec -it mikrotik-route-manager python /app/app.py setup
+docker exec mikrotik-route-manager python /app/app.py check
+docker exec mikrotik-route-manager python /app/app.py show
+docker exec mikrotik-route-manager python /app/app.py sync
+docker buildx build --platform linux/arm64 --tag mikrotik-route-manager:0.2-arm64 --load .
+docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager:0.2-arm64
+```
+
+Select linux/amd64 for x86-64/CHR. For RouterOS container deployment, enable the container package and mode, choose an isolated VETH network, mount persistent /data storage and allow only the required traffic. See the [full Persian guide](README_FA.md) for RouterOS commands and additional CLI examples. Export a Docker image using docker save, not docker export.
+
 ## Status
 
 Lab deployment and REST connection have been tested; production use and real group switching require controlled integration tests.
