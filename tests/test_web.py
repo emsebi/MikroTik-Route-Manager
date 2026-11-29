@@ -43,6 +43,35 @@ class WebTest(unittest.TestCase):
     def post(self,path,payload):
         req=urllib.request.Request(self.url+path, urllib.parse.urlencode(payload, doseq=True).encode())
         return self.opener.open(req,timeout=5).read().decode()
+    def test_first_web_setup_once_and_existing_password_preserved(self):
+        with app.db() as cx:
+            cx.execute('DELETE FROM admins')
+        with mock.patch.dict(os.environ, {'ADMIN_PASSWORD':''}):
+            app.init_db()
+        self.assertTrue(app.setup_pending())
+        page=self.opener.open(self.url+'/',timeout=5).read().decode()
+        self.assertIn('action="/setup"',page)
+        self.assertNotIn('name="current"',page)
+        csrf=hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/setup',{'csrf':'wrong','password':'new-admin-secret-123','confirm':'new-admin-secret-123'})
+        self.assertEqual(error.exception.code,403)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/setup',{'csrf':csrf,'password':'new-admin-secret-123','confirm':'different-secret-123'})
+        self.assertEqual(error.exception.code,400)
+        self.assertTrue(app.setup_pending())
+        result=self.post('/setup',{'csrf':csrf,'password':'new-admin-secret-123','confirm':'new-admin-secret-123'})
+        self.assertIn('router-connection-form',result)
+        self.assertFalse(app.setup_pending())
+        self.assertFalse(app.create_first_admin('another-secret-123','another-secret-123'))
+        with mock.patch.dict(os.environ, {'ADMIN_PASSWORD':''}):
+            app.init_db()
+        with app.db() as cx:
+            row=cx.execute("SELECT password_hash FROM admins WHERE username='admin'").fetchone()
+        self.assertTrue(app.verify_password('new-admin-secret-123',row['password_hash']))
+        self.assertNotIn('action="/setup"',self.opener.open(self.url+'/login',timeout=5).read().decode())
+        self.assertIn('router-connection-form',self.post('/login',{'username':'admin','password':'new-admin-secret-123'}))
+
     def test_bilingual_switch_and_translation_asset_on_every_page(self):
         login=self.opener.open(self.url+'/login',timeout=5).read().decode()
         self.assertIn('data-set-lang="fa"',login)

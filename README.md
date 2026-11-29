@@ -50,7 +50,7 @@ nano .env
 docker compose up -d --build
 ```
 
-Set PANEL_BIND to the server's LAN/VPN IP and MIKROTIK_HOST to the router. Open `http://SERVER_IP:8088/` for users or `/login` for administrators. Fresh installs: login as admin with temporary password EMSebi-Setup-2026; the web UI requires a new password before management. Existing passwords are preserved. Configure the router in the Initial Settings tab.
+Set PANEL_BIND to the server's LAN/VPN IP and MIKROTIK_HOST to the router. Open `http://SERVER_IP:8088/` for users or `/login` for administrators. Fresh installs: open the base URL and create the administrator password directly in the browser. Username is admin; there is no default password or terminal setup. Existing passwords are preserved. Keep the panel reachable only by the administrator until this one-time setup is complete. Configure the router in the Initial Settings tab.
 
 ## RouterOS requirements
 
