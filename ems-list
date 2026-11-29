@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python /app/ems_list.py "$@"

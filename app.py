@@ -1066,19 +1066,22 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         if not raw: return None
         try:
             data, sig = raw.value.rsplit('.', 1)
-            expected = hmac.new(self.server.cookie_key, data.encode(), hashlib.sha256).hexdigest()
-            if not hmac.compare_digest(sig, expected): return None
             name, stamp = json.loads(base64.urlsafe_b64decode(data+'='*(-len(data)%4)))
             if time.time()-int(stamp)>SESSION_TTL: return None
             with db() as cx:
-                exists = cx.execute('SELECT 1 FROM admins WHERE username=?',(name,)).fetchone()
-            return name if exists else None
+                record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
+            if not record: return None
+            expected = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
+            return name if hmac.compare_digest(sig,expected) else None
         except Exception:
             return None
 
     def make_cookie(self, name):
         data = base64.urlsafe_b64encode(json.dumps([name,int(time.time())]).encode()).decode().rstrip('=')
-        sig = hmac.new(self.server.cookie_key,data.encode(),hashlib.sha256).hexdigest()
+        with db() as cx:
+            record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
+        if not record: raise ValueError('Administrator not found')
+        sig = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
         flags = '; Secure' if COOKIE_SECURE else ''
         return f'rm_admin={data}.{sig}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}{flags}'
 

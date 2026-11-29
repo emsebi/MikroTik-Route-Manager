@@ -2,6 +2,27 @@
 
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
+## Quick installation and maintenance
+
+On Linux with Docker Engine, Compose v2 and Git installed:
+
+```bash
+curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh
+bash ems-install.sh
+```
+
+Select **1 Install**, **2 Update**, **3 Reset administrator**, or **4 Show settings**. Installation asks for the web port (default 8088), the specific host LAN IP (default loopback for safety) and the router address. Open the printed URL; fresh installs ask you to create the administrator password directly in the browser. No default password. Updates keep the persistent database. Restrict access to the administrator until first setup is completed.
+
+### Ready-made Docker image / RouterOS
+
+After importing the image for your architecture and mounting persistent `/data`, open the container shell and type:
+
+```sh
+ems-list
+```
+
+Select **1** to create or reset the administrator username and password, **2** to display the web address and settings, or **0** to exit. Password input is hidden; stored passwords are not displayed. Direct commands: `ems-list reset` and `ems-list show`. On Linux Docker use `docker exec -it mikrotik-route-manager ems-list`. The internal web port is 8080; the router administrator decides VETH, port forwarding, firewall and routing. No new final image archive is released until testing is approved.
+
 ## Switch services without reconnecting
 
 EMS Route Manager lets VPN and HotSpot users change their permitted service, internet egress route or network access from a simple web page — without disconnecting their VPN/HotSpot session or connecting with a different username. Select an authorized profile and the panel updates the current session's MikroTik Address List memberships. The administrator's existing routing and firewall policies determine the actual traffic path and access. Existing internet flows may need to reconnect if their egress IP or route changes.
