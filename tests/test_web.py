@@ -216,6 +216,26 @@ class WebTest(unittest.TestCase):
             self.assertNotIn('<span class="list-name"',page)
             self.assertNotIn('🔑 ورود با رمز',page)
 
+    def test_personal_default_and_online_override_forms(self):
+        a=app.save_group('Personal route',['PERSONAL_ROUTE'])
+        b=app.save_group('Admin route',['ADMIN_ROUTE'])
+        sessions=[{'principal':'ppp:TEST','ip':'192.0.2.11','name':'TEST','kind':'PPP'},
+                  {'principal':'ppp:TEST','ip':'192.0.2.12','name':'TEST','kind':'PPP'}]
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        self.post('/admin/user/save',{'csrf':csrf,'username':'TEST','service':'ppp','group_id':str(a),'default_group_id':str(a)})
+        a_ids=[o['id'] for o in app.all_options() if o['group_id']==a]
+        b_ids=[o['id'] for o in app.all_options() if o['group_id']==b]
+        self.assertEqual(app.selection_for('ppp:TEST'),a_ids)
+        with mock.patch.object(app,'active_sessions',return_value=sessions), mock.patch.object(app,'reconcile_session',return_value={'added':[],'removed':[],'unmanaged_overlap':[]}) as sync:
+            html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('name="default_group_id"',html)
+            self.assertIn('action="/admin/user/route"',html)
+            self.post('/admin/user/route',{'csrf':csrf,'principal':'ppp:TEST','group_id':str(b)})
+            self.assertEqual(sync.call_count,2)
+            self.assertEqual(app.selection_for('ppp:TEST'),b_ids)
+            self.assertEqual(app.get_policy('ppp:TEST')['allowed'],a_ids)
+
     def test_admin_online_sessions_are_compact_by_username(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         sessions=[
