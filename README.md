@@ -1,10 +1,10 @@
-# EMSebi · MikroTik Route Manager
+# EMS · MikroTik Route Manager
 
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
 ## Switch services without reconnecting
 
-EMSebi Route Manager lets VPN and HotSpot users change their permitted service, internet egress route or network access from a simple web page — without disconnecting their VPN/HotSpot session or connecting with a different username. Select an authorized profile and the panel updates the current session's MikroTik Address List memberships. The administrator's existing routing and firewall policies determine the actual traffic path and access. Existing internet flows may need to reconnect if their egress IP or route changes.
+EMS Route Manager lets VPN and HotSpot users change their permitted service, internet egress route or network access from a simple web page — without disconnecting their VPN/HotSpot session or connecting with a different username. Select an authorized profile and the panel updates the current session's MikroTik Address List memberships. The administrator's existing routing and firewall policies determine the actual traffic path and access. Existing internet flows may need to reconnect if their egress IP or route changes.
 
 ## Real user interface
 
@@ -16,9 +16,15 @@ EMSebi Route Manager lets VPN and HotSpot users change their permitted service, 
 
 ![Persian route selection](docs/screenshots/user-fa.png)
 
-**Administrator panel — isolated lab capture**
+**Administration — User permissions**
 
-![Admin panel](docs/screenshots/admin.png)
+![User permissions tab](docs/screenshots/admin-users.png)
+
+**Initial settings — RouterOS script generator**
+
+![Initial settings tab](docs/screenshots/admin-settings.png)
+
+These user-supplied captures show an earlier UI brand label; the current interface uses EMS. Connection details and password-bearing script lines are redacted.
 
 
 
