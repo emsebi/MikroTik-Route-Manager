@@ -781,6 +781,7 @@ document.addEventListener('click', function(event) {
     const output=document.getElementById('router-script-output');
     const status=document.getElementById('router-script-status');
     if(!form || !output || !status)return;
+    const report=(fa,en)=>{status.textContent=document.documentElement && document.documentElement.lang==='en'?en:fa;};
     const get=name=>form.querySelector('[name="'+name+'"]');
     const val=name=>get(name).value.trim();
     const host=val('host'),port=Number(val('port')),username=val('username');
@@ -804,7 +805,10 @@ document.addEventListener('click', function(event) {
        /[\r\n]/.test(password) || !validCIDR ||
        !['read','write'].includes(role)) {
       output.value='';
-      status.textContent='IP/DNS روتر، پورت، نام گروه، کاربر، رمز یا IP مجاز پنل معتبر نیست.';
+      const field=!validHost?'host':!Number.isInteger(port)||port<1||port>65535?'port':!nameRE.test(group)?'api_group':!nameRE.test(username)?'username':!password||/[\r\n]/.test(password)?'password':!validCIDR?'api_source':'api_role';
+      const messages={host:['IP یا DNS روتر معتبر نیست.','Enter a valid router IP or DNS name.'],port:['پورت HTTPS باید بین ۱ تا ۶۵۵۳۵ باشد.','Enter a valid HTTPS port (1–65535).'],api_group:['نام گروه API معتبر نیست.','Enter a valid API group name.'],username:['نام کاربر API معتبر نیست.','Enter a valid API username.'],password:['برای تولید اسکریپت، رمز API را مجدداً در همین فرم وارد کنید.','Re-enter the API password to generate the script.'],api_source:['IP مجاز پنل را با CIDR وارد کنید؛ مثلاً 192.168.1.10/32.','Enter the allowed panel IP in CIDR format, e.g. 192.168.1.10/32.'],api_role:['نوع دسترسی API را انتخاب کنید.','Select the API access level.']};
+      report(...messages[field]);
+      const invalid=get(field);if(invalid && invalid.focus)invalid.focus();
       return;
     }
     // RouterOS console quotes must escape slash, double quote, and expansion ($).
@@ -847,7 +851,7 @@ document.addEventListener('click', function(event) {
       ':put "EMSebi REST API ready"'
     ];
     output.value=script.join(String.fromCharCode(10));
-    status.textContent='اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.';
+    report('اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.','Script generated. Review the settings before applying.');
     return;
   }
   const copyScript=event.target.closest('[data-copy-router-script]');
@@ -1595,7 +1599,7 @@ a:hover{text-decoration:underline}
             <label>اسکریپت RouterOS قابل کپی<textarea id="router-script-output" rows="11" readonly
                 placeholder="از همین مشخصات، ساخت کاربر و گروه و فعال‌سازی www-ssl با پورت انتخابی تولید می‌شود."></textarea></label>
             <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
-            <span id="router-script-status" class="muted" role="status"></span>
+            <span id="router-script-status" class="muted" role="status" aria-live="polite" style="display:block;margin-top:10px;white-space:normal"></span>
             <p class="muted">در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.</p>
           </form>
         </details>'''
