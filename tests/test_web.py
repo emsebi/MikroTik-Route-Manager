@@ -72,6 +72,21 @@ class WebTest(unittest.TestCase):
         self.assertNotIn('action="/setup"',self.opener.open(self.url+'/login',timeout=5).read().decode())
         self.assertIn('router-connection-form',self.post('/login',{'username':'admin','password':'new-admin-secret-123'}))
 
+    def test_console_reset_invalidates_existing_web_session(self):
+        import sys
+        from unittest.mock import patch
+        import importlib.util
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        self.assertIn('router-connection-form',self.opener.open(self.url+'/admin').read().decode())
+        menu_spec=importlib.util.spec_from_file_location('ems_list_test',SOURCE.parent/'ems_list.py')
+        menu=importlib.util.module_from_spec(menu_spec)
+        with patch.dict(sys.modules,{'app':app}):
+            menu_spec.loader.exec_module(menu)
+        with patch('builtins.input',return_value='newadmin'), patch.object(menu.getpass,'getpass',side_effect=['new-console-secret-123']*2), patch.object(menu,'addresses'):
+            menu.reset()
+        self.assertNotIn('router-connection-form',self.opener.open(self.url+'/admin').read().decode())
+        self.assertIn('router-connection-form',self.post('/login',{'username':'newadmin','password':'new-console-secret-123'}))
+
     def test_bilingual_switch_and_translation_asset_on_every_page(self):
         login=self.opener.open(self.url+'/login',timeout=5).read().decode()
         self.assertIn('data-set-lang="fa"',login)
