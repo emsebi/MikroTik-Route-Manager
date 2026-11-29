@@ -2,6 +2,19 @@
 
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
+## Screenshots
+
+Actual browser captures from a clean, isolated running container; no real router or user records are included.
+
+**User panel**
+
+![User panel](docs/screenshots/user.png)
+
+**Administrator panel**
+
+![Admin panel](docs/screenshots/admin.png)
+
+
 A lightweight, standalone self-service web panel for RouterOS 7 PPP/OpenVPN and HotSpot users. Users choose one authorized route profile; each profile can contain multiple firewall Address Lists. Routing, mangle, NAT and VPN configuration remain under the network administrator's control.
 
 ## Features

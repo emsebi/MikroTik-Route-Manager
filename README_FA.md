@@ -2,6 +2,19 @@
 
 [English](README.md) | **فارسی**
 
+## تصاویر واقعی پنل
+
+تصاویر از اجرای واقعی برنامه در کانتینر آزمایشی بدون اطلاعات کاربران یا روتر واقعی گرفته شده‌اند.
+
+**صفحه کاربر**
+
+![صفحه کاربر](docs/screenshots/user.png)
+
+**پنل مدیریت**
+
+![پنل مدیریت](docs/screenshots/admin.png)
+
+
 **Author:** Ebrahim Mamani · **Project:** EMSebi  
 **GitHub:** https://github.com/emsebi/MikroTik-Route-Manager  
 **نقشه کامل توسعه:** [ROADMAP-FA.md](docs/ROADMAP-FA.md)
