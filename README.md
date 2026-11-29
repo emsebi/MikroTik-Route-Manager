@@ -2,17 +2,24 @@
 
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
-## Screenshots
+## Switch services without reconnecting
 
-Actual browser captures from a clean, isolated running container; no real router or user records are included.
+EMSebi Route Manager lets VPN and HotSpot users change their permitted service, internet egress route or network access from a simple web page — without disconnecting their VPN/HotSpot session or connecting with a different username. Select an authorized profile and the panel updates the current session's MikroTik Address List memberships. The administrator's existing routing and firewall policies determine the actual traffic path and access. Existing internet flows may need to reconnect if their egress IP or route changes.
 
-**User panel**
+## Real user interface
 
-![User panel](docs/screenshots/user.png)
+**English**
 
-**Administrator panel**
+![English route selection](docs/screenshots/user-en.png)
+
+**فارسی**
+
+![Persian route selection](docs/screenshots/user-fa.png)
+
+**Administrator panel — isolated lab capture**
 
 ![Admin panel](docs/screenshots/admin.png)
+
 
 
 A lightweight, standalone self-service web panel for RouterOS 7 PPP/OpenVPN and HotSpot users. Users choose one authorized route profile; each profile can contain multiple firewall Address Lists. Routing, mangle, NAT and VPN configuration remain under the network administrator's control.
