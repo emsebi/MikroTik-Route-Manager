@@ -11,11 +11,12 @@ Source of truth for the first release. Preserve existing features on every chang
 - [x] Admin tabs; user grants, profile editing, router list suggestions and copyable REST bootstrap.
 - [x] Fresh web setup, ems-list console recovery, Linux install/update/reset and configurable port.
 - [x] Bilingual README, supplied screenshots, Reymit and Telegram links.
-- [ ] Verify Bitcoin and TON addresses before adding them.
+- [x] Bitcoin donation address supplied by owner; Bech32 checksum validated.
+- [ ] TON donation address not supplied/verified; do not substitute TRON/USDT.
 - [ ] Real RouterOS integration acceptance: default, online override, reconnect, multiple sessions, permission changes, HotSpot widget, unmanaged entries.
 - [ ] Validate ARM64/AMD64 RouterOS image installation and resource use; publish final image only after owner approval.
 
-## Earlier ideas / later scope
+## Earlier ideas / additional scope (not implemented yet)
 - [ ] LAN/DHCP device identification with anti-spoofing controls.
 - [ ] Multiple routers, per-router policies.
 - [ ] Backup/restore UI.

@@ -123,3 +123,5 @@ Lab deployment and REST connection have been tested; production use and real gro
 
 - Iranian rial: [Reymit](https://reymit.ir/EMSebi)
 - Contact: [Telegram @EMSebi](https://t.me/EMSebi)
+
+- Bitcoin (BTC): `bc1qy5ktdduz7p23nds67u4tmpa3se4cetxsnurzr0`
