@@ -157,6 +157,15 @@ class TestRouteManager(unittest.TestCase):
         app.delete_user_groups('ppp:KNOWN')
         self.assertEqual(app.selection_for('ppp:KNOWN'),second_ids)
 
+    def test_panel_source_prefill(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'PANEL_BIND':'192.0.2.20','PANEL_API_SOURCE':''}):
+            self.assertEqual(app.default_panel_source(),'192.0.2.20/32')
+        with patch.dict(os.environ, {'PANEL_BIND':'127.0.0.1','PANEL_API_SOURCE':''}):
+            self.assertEqual(app.default_panel_source(),'')
+        with patch.dict(os.environ, {'PANEL_BIND':'192.0.2.20','PANEL_API_SOURCE':'198.51.100.5/32'}):
+            self.assertEqual(app.default_panel_source(),'198.51.100.5/32')
+
     def test_password_hash(self):
         rec = app.password_hash('super-strong')
         self.assertTrue(app.verify_password('super-strong',rec))

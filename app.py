@@ -189,6 +189,25 @@ def init_db():
                            (group_id,'Default','EMS-DEFAULT'))
 
 
+def default_panel_source():
+    # Never infer from the browser client's IP or the container bridge address.
+    value = os.getenv('PANEL_API_SOURCE', '').strip()
+    if value:
+        try:
+            net = ipaddress.IPv4Network(value, strict=False)
+            if net.prefixlen and not net.is_loopback and not net.is_unspecified:
+                return str(net)
+        except ValueError:
+            pass
+    try:
+        ip = ipaddress.IPv4Address(os.getenv('PANEL_BIND', ''))
+        if not ip.is_loopback and not ip.is_unspecified and not ip.is_multicast:
+            return str(ip) + '/32'
+    except ValueError:
+        pass
+    return ''
+
+
 def get_router_config():
     with db() as cx:
         vals = dict((r['key'], r['value']) for r in cx.execute('SELECT * FROM settings'))
@@ -786,7 +805,8 @@ document.addEventListener('click', function(event) {
     const val=name=>get(name).value.trim();
     const host=val('host'),port=Number(val('port')),username=val('username');
     const password=get('password').value;
-    const group=val('api_group'),source=val('api_source'),role=val('api_role');
+    const group=val('api_group'),sourceInput=val('api_source'),role=val('api_role');
+    const source=/^\d{1,3}(\.\d{1,3}){3}$/.test(sourceInput)?sourceInput+'/32':sourceInput;
     const nameRE=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/;
     const hostRE=/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/;
     const ip4parts=source.split('/');
@@ -1573,7 +1593,7 @@ a:hover{text-decoration:underline}
         # A single source of truth for RouterOS connection and copyable bootstrap.
         # Never render the stored router password back into HTML.
         script_group = setting('router_api_group','ems-route-group')
-        script_source = setting('router_allow_source','')
+        script_source = setting('router_allow_source','') or default_panel_source()
         script_policy = setting('router_api_policy','write')
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
