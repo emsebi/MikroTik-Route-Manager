@@ -23,3 +23,5 @@ Source of truth for the first release. Preserve existing features on every chang
 - [ ] Full encrypted database backup/restore.
 - [ ] Per-route usage statistics.
 Routing, NAT, mangle, forwarding and all tunnel engines are outside this project.
+
+- [x] Online users: one row per username; separate per-IP profile buttons, active profile highlighted, one-click change. Do not replace approved buttons with dropdowns.

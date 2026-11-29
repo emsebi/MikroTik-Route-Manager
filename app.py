@@ -1872,9 +1872,9 @@ a:hover{text-decoration:underline}
                 name=next((g['name'] for g in active_groups if {o['id'] for o in g['options']}==selected_ids),'بدون پروفایل')
                 body += ('<div class="chosen">'+escape(conn['ip'])+' · '+escape(name)+'</div>'
                          + f'<form method="post" action="/admin/user/route">{csrf}<input type="hidden" name="principal" value="{escape(principal)}"><input type="hidden" name="ip" value="{escape(conn["ip"])}">'
-                         + '<label>تغییر مسیر کاربر<select name="group_id" required>'
-                         + ''.join(f'<option value="{g["id"]}" {"selected" if {o["id"] for o in g["options"]}==selected_ids else ""}>{escape(g["name"])}</option>' for g in active_groups)
-                         + '</select></label><button type="submit">اعمال مسیر</button></form>')
+                         + '<div class="online-route-buttons" role="group" aria-label="تغییر مسیر کاربر">'
+                         + ''.join(f'<button type="submit" name="group_id" value="{g["id"]}" class="online-route-button {"is-active" if {o["id"] for o in g["options"]}==selected_ids else "secondary"}" aria-pressed="{str({o["id"] for o in g["options"]}==selected_ids).lower()}" {"disabled" if {o["id"] for o in g["options"]}==selected_ids else ""}>'+escape(g['icon'])+' '+escape(g['name'])+(' ✓' if {o['id'] for o in g['options']}==selected_ids else '')+'</button>' for g in active_groups)
+                         + '</div></form>')
             body += '</div></div>'
         body += '</div></section>'
         online = body
@@ -1898,7 +1898,7 @@ a:hover{text-decoration:underline}
         tabs = [('online','کاربران آنلاین',online),('profiles','پروفایل‌ها',profiles),('users','دسترسی کاربران',users),('settings','تنظیمات اولیه',settings_panel),('backup','بکاپ',backup_panel),('audit','رویدادهای اخیر',audit_panel)]
         buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false">'+label+'</button>' for k,label,_ in tabs)
         panels = ''.join('<div data-admin-panel="'+k+'"'+(' hidden' if k!='online' else '')+'>'+content+'</div>' for k,_,content in tabs)
-        style = '<style>.admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.admin-tabs button{flex:1;min-width:110px}.admin-tabs button[aria-selected="true"]{outline:2px solid #70a4ff;outline-offset:2px}[data-admin-panel][hidden]{display:none!important}</style>'
+        style = '<style>.admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.admin-tabs button{flex:1;min-width:110px}.admin-tabs button[aria-selected="true"]{outline:2px solid #70a4ff;outline-offset:2px}[data-admin-panel][hidden]{display:none!important}.online-route-buttons{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 14px}.online-route-buttons .online-route-button{width:auto;min-height:38px;padding:7px 12px;border-radius:10px;font-size:12px;flex:0 0 auto}.online-route-buttons .online-route-button.is-active{background:linear-gradient(120deg,#307ee2,#7958e3)!important;border:1px solid #98b1ff!important;color:#fff!important;opacity:1!important;box-shadow:0 0 0 2px rgba(112,164,255,.23);cursor:default}.online-user .chosen{margin-top:10px}</style>'
         self.send_html(render(hero+style+'<nav class="admin-tabs" aria-label="Admin sections">'+buttons+'</nav>'+panels,'مدیریت'))
 
 

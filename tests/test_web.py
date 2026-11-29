@@ -231,10 +231,21 @@ class WebTest(unittest.TestCase):
             html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
             self.assertIn('name="default_group_id"',html)
             self.assertIn('action="/admin/user/route"',html)
+            import re
+            forms=re.findall(r'<form method="post" action="/admin/user/route">(.*?)</form>',html,re.S)
+            self.assertEqual(len(forms),2)
+            for form in forms:
+                self.assertNotIn('<select',form)
+                self.assertIn('class="online-route-buttons"',form)
+                self.assertIn(f'value="{a}" class="online-route-button is-active" aria-pressed="true" disabled',form)
             self.post('/admin/user/route',{'csrf':csrf,'principal':'ppp:TEST','group_id':str(b),'ip':'192.0.2.11'})
             self.assertEqual(sync.call_count,1)
             self.assertEqual(app.session_selection(sessions[0]),b_ids)
             self.assertEqual(app.session_selection(sessions[1]),a_ids)
+            refreshed=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            forms=re.findall(r'<form method="post" action="/admin/user/route">(.*?)</form>',refreshed,re.S)
+            self.assertIn(f'value="{b}" class="online-route-button is-active" aria-pressed="true" disabled',forms[0])
+            self.assertIn(f'value="{a}" class="online-route-button is-active" aria-pressed="true" disabled',forms[1])
             self.assertEqual(app.selection_for('ppp:TEST'),b_ids)
             self.assertEqual(app.get_policy('ppp:TEST')['allowed'],a_ids)
 
