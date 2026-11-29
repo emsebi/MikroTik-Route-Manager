@@ -141,6 +141,22 @@ class TestRouteManager(unittest.TestCase):
         self.assertEqual(k, app.session_secret())
         self.assertGreaterEqual(len(k),32)
 
+    def test_unregistered_follow_global_default_registered_keep_last_choice(self):
+        first = app.save_group('First default',['TEST_FIRST'])
+        second = app.save_group('Second default',['TEST_SECOND'])
+        app.set_default_group(first)
+        first_ids = [o['id'] for o in app.all_options() if o['list_name']=='TEST_FIRST']
+        self.assertEqual(app.selection_for('ppp:UNKNOWN'),first_ids)
+        app.save_user_groups('ppp:KNOWN',[first,second])
+        with app.db() as cx:
+            cx.execute('INSERT INTO selections VALUES(?,?)',('ppp:KNOWN',app.json.dumps(first_ids)))
+        app.set_default_group(second)
+        second_ids = [o['id'] for o in app.all_options() if o['list_name']=='TEST_SECOND']
+        self.assertEqual(app.selection_for('ppp:UNKNOWN'),second_ids)
+        self.assertEqual(app.selection_for('ppp:KNOWN'),first_ids)
+        app.delete_user_groups('ppp:KNOWN')
+        self.assertEqual(app.selection_for('ppp:KNOWN'),second_ids)
+
     def test_password_hash(self):
         rec = app.password_hash('super-strong')
         self.assertTrue(app.verify_password('super-strong',rec))
@@ -164,7 +180,7 @@ class TestRouteManager(unittest.TestCase):
         # Deleting a selected default group cleans users' saved options and picks a fallback.
         app.delete_group(gid)
         self.assertFalse(any(x['id']==gid for x in app.all_groups()))
-        self.assertEqual(app.selection_for(new_sess),[])
+        self.assertEqual(set(app.selection_for(new_sess)), {o['id'] for o in app.all_options() if o['is_default']})
         self.assertTrue(any(x['is_default'] for x in app.all_groups()))
         self.assertTrue(any(x['list_name']=='EMS-DEFAULT' for x in app.all_options()))
 

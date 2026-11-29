@@ -35,10 +35,9 @@ cd MikroTik-Route-Manager
 cp .env.example .env
 nano .env
 docker compose up -d --build
-docker exec -it mikrotik-route-manager python /app/app.py setup
 ```
 
-Set PANEL_BIND to the server's LAN/VPN IP and MIKROTIK_HOST to the router. Open `http://SERVER_IP:8088/` for users or `/login` for administrators. Setup lets you choose the administrator password and router connection settings.
+Set PANEL_BIND to the server's LAN/VPN IP and MIKROTIK_HOST to the router. Open `http://SERVER_IP:8088/` for users or `/login` for administrators. Fresh installs: login as admin with temporary password EMSebi-Setup-2026; the web UI requires a new password before management. Existing passwords are preserved. Configure the router in the Initial Settings tab.
 
 ## RouterOS requirements
 
@@ -50,12 +49,12 @@ See the [Persian installation guide](README_FA.md#۶-ساخت-image-برای-م�
 
 ## User experience
 
-Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. The same username can have multiple active sessions; the saved choice follows the username, not a particular IP. If no permissions are registered, the user can only see the current/default profile.
+Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. Unregistered users always follow the current global default. The same username can have multiple active sessions; the saved choice follows the username, not a particular IP. If no permissions are registered, the user can only see the current/default profile.
 
 ## Administrator experience
 
 - Create, edit and delete named profiles with icons and one or more Address Lists. Existing router list names can be suggested.
-- Choose the default profile for new users; new installations use EMS-DEFAULT, while older installations preserve existing settings.
+- Choose the global default for unregistered users; registered users keep their last selected profile. new installations use EMS-DEFAULT, while older installations preserve existing settings.
 - Grant individual PPP or HotSpot usernames access to selected profiles. Search online users and open their permissions directly.
 - Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
 - Change the administrator password and use the setup command again when needed.
