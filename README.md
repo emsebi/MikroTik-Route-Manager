@@ -12,10 +12,10 @@ On Linux with Docker Engine, Compose v2 and Git installed:
 
 ```bash
 curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh
-bash ems-install.sh
+sudo bash ems-install.sh
 ```
 
-Select **1 Install**, **2 Update**, **3 Reset administrator**, or **4 Show settings**. Installation asks for the web port (default 8088), the specific host LAN IP (default loopback for safety) and the router address. Open the printed URL; fresh installs ask you to create the administrator password directly in the browser. No default password. Updates keep the persistent database. Restrict access to the administrator until first setup is completed.
+Select **1 Install**, **2 Update**, **3 Reset administrator**, **4 Show settings**, or **5 Change web port**. The installer asks for a free host port (default 8088), the host LAN IP, router address and administrator credentials for a new database. Existing accounts and database volumes are preserved. On Debian/Ubuntu, supported prerequisite packages are installed automatically. Manual Docker installs retain browser-based first-run setup.
 
 ### Ready-made Docker image / RouterOS
 
