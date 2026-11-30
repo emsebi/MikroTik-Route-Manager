@@ -1,15 +1,31 @@
 #!/bin/bash
-# EMS Route Manager host installer; requires Docker Engine, Compose v2 and Git.
+# EMS Route Manager host installer; supports Docker Engine and Compose v2 on Debian/Ubuntu.
 set -Eeuo pipefail
 umask 077
 ROOT="${EMS_INSTALL_DIR:-/opt/ems-route-manager}"
 REPO=https://github.com/emsebi/MikroTik-Route-Manager.git
 PROJECT=ems-route-manager
-require_tools() {
-  command -v git >/dev/null || { echo 'Install Git first.'; exit 1; }
-  docker compose version >/dev/null || { echo 'Install Docker Engine and Compose v2 first.'; exit 1; }
-  docker info >/dev/null || { echo 'Docker unavailable; use an authorized Docker account.'; exit 1; }
+as_root(){ if [[ $(id -u) == 0 ]]; then "$@"; else command -v sudo >/dev/null || { echo 'Run as root or install sudo.' >&2; exit 1; }; sudo "$@"; fi; }
+ensure_docker(){
+  if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1 || ! command -v git >/dev/null; then
+    command -v apt-get >/dev/null || { echo 'Automatic prerequisite installation supports Debian/Ubuntu; install Git, Docker and Compose v2 first.' >&2; exit 1; }
+    as_root apt-get update
+    if ! command -v git >/dev/null; then as_root apt-get install -y git; fi
+    if ! command -v docker >/dev/null; then as_root apt-get install -y docker.io; fi
+    if ! docker compose version >/dev/null 2>&1; then
+      for package in docker-compose-v2 docker-compose-plugin docker-compose; do
+        if apt-cache show "$package" 2>/dev/null | grep -Eq '^Version: (2:)?2\.'; then
+          as_root apt-get install -y "$package"
+          break
+        fi
+      done
+    fi
+  fi
+  docker compose version >/dev/null 2>&1 || { echo 'Compose v2 is required. Install it from the official Docker instructions and rerun.' >&2; exit 1; }
+  if ! docker info >/dev/null 2>&1 && command -v systemctl >/dev/null; then as_root systemctl enable --now docker || true; fi
+  docker info >/dev/null 2>&1 || { echo 'Docker unavailable; run with sudo or use an authorized Docker account.' >&2; exit 1; }
 }
+require_tools() { ensure_docker; }
 ensure_checkout() {
   if [[ ! -d "$ROOT/.git" ]]; then
     if [[ -e "$ROOT" ]]; then echo "Existing directory is not a Git checkout: $ROOT"; exit 1; fi
@@ -24,6 +40,7 @@ show_url() {
   port=$(sed -n 's/^PANEL_PORT=//p' .env | tail -1)
   echo "Panel: http://${bind:-127.0.0.1}:${port:-8088}/"
   echo 'Administrator: use configured username and password. Keep access restricted.'
+  echo 'If using PANEL_PUBLIC_URL or a reverse proxy, update its upstream after a port change.'
 }
 port_busy() {
   local port="$1"
@@ -33,7 +50,7 @@ port_busy() {
 choose_port() {
   local default="$1" current="${2:-}" value
   while true; do
-    read -r -p "Web port [$default]: " value
+    read -r -p "Web port [$default]: " value || return 1
     value="${value:-$default}"
     if [[ ! "$value" =~ ^[0-9]{1,5}$ ]] || ((10#$value < 1 || 10#$value > 65535)); then echo 'Invalid port' >&2; continue; fi
     value="$((10#$value))"
