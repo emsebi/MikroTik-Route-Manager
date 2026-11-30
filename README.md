@@ -2,6 +2,10 @@
 تغییر روت کاربر بدون نیاز به کانکت شدن مجدد کاربر با یوزر و پروفایل جدید . دسترسی کاربر جهت جابجایی بین مسیرهای انتخاب شده به راحتی
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
+## Project reference / مرجع اصلی پروژه
+
+[**مرجع یکپارچه مشخصات، تصمیم‌ها و وضعیت توسعه (فارسی)**](docs/PROJECT-SOURCE-OF-TRUTH-FA.md) · [Multi-router implementation tracker](https://github.com/emsebi/MikroTik-Route-Manager/issues/6)
+
 ## Quick installation and maintenance
 
 On Linux with Docker Engine, Compose v2 and Git installed:
