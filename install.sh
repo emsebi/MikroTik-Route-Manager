@@ -33,6 +33,13 @@ ensure_checkout() {
   fi
   cd "$ROOT"
   [[ "$(git remote get-url origin)" == "$REPO" ]] || { echo 'Unexpected Git origin'; exit 1; }
+  if docker container inspect mikrotik-route-manager >/dev/null 2>&1; then
+    local actual_dir actual_project
+    actual_dir="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' mikrotik-route-manager)"
+    actual_project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' mikrotik-route-manager)"
+    [[ -n "$actual_project" && "$actual_dir" == "$PWD" ]] || { echo "Existing container belongs to a different checkout/project. Use its original install directory; refusing to replace its data." >&2; exit 1; }
+    PROJECT="$actual_project"
+  fi
 }
 show_url() {
   local bind port
