@@ -1,5 +1,5 @@
 # EMS · MikroTik Route Manager
-
+تغییر روت کاربر بدون نیاز به کانکت شدن مجدد کاربر با یوزر و پروفایل جدید . دسترسی کاربر جهت جابجایی بین مسیرهای انتخاب شده به راحتی
 **English** | [فارسی — راهنمای کامل](README_FA.md)
 
 ## Quick installation and maintenance
