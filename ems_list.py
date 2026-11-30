@@ -28,9 +28,12 @@ def addresses():
             pass
         print('Use your VETH IP or the address/port published by the router or Docker host.')
 
-def reset():
+def reset(initial_only=False):
     with app.db() as cx:
         names = [r['username'] for r in cx.execute('SELECT username FROM admins ORDER BY username')]
+    if initial_only and names:
+        print('Administrator already configured; keeping existing account.')
+        return
     old = names[0] if len(names)==1 else ''
     if len(names)>1:
         print('Existing administrators:',', '.join(names))
@@ -64,11 +67,13 @@ def main():
     if len(sys.argv)>1:
         if sys.argv[1:] == ['reset']:
             reset()
+        elif sys.argv[1:] == ['init']:
+            reset(initial_only=True)
         elif sys.argv[1:] == ['show']:
             addresses()
             app.cli(['show'])
         else:
-            raise SystemExit('Usage: ems-list [reset|show]')
+            raise SystemExit('Usage: ems-list [init|reset|show]')
         return
     while True:
         print('\nEMS Route Manager\n1. Create / reset administrator username and password\n2. Show panel address and settings\n0. Exit')
