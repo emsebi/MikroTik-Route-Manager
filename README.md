@@ -127,9 +127,16 @@ Select linux/amd64 for x86-64/CHR. For RouterOS container deployment, enable the
 
 Lab deployment and REST connection have been tested; production use and real group switching require controlled integration tests.
 
-## Support & Donate
+---
 
-- Iranian rial: [Reymit](https://reymit.ir/EMSebi)
-- Contact: [Telegram @EMSebi](https://t.me/EMSebi)
+### سازنده و حمایت مالی | Author & Support
 
-- Bitcoin (BTC): `bc1qy5ktdduz7p23nds67u4tmpa3se4cetxsnurzr0`
+**Ebrahim Mamani / ابراهیم مامانی (EMSebi)** · [GitHub](https://github.com/emsebi) · [Telegram](https://t.me/EMSebi) · [★ Star](https://github.com/emsebi/MikroTik-Route-Manager) · [Donate / حمایت مالی](https://reymit.ir/EMSebi)
+
+<details>
+<summary>Crypto donations / حمایت با ارز دیجیتال</summary>
+
+- BTC: `bc1qy5ktdduz7p23nds67u4tmpa3se4cetxsnurzr0`
+- USDT (TRC20): `TTtgCYCdWR8PxdacyWgaRPX6cj4raD2BxH`
+
+</details>
