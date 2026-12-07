@@ -284,12 +284,6 @@ docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager
 - Container: https://manual.mikrotik.com/docs/containers/
 - Address Lists: https://manual.mikrotik.com/docs/ip-firewall/address-lists/
 
-## حمایت مالی و ارتباط
-
-- [حمایت ریالی](https://reymit.ir/EMSebi)
-- [تلگرام @EMSebi](https://t.me/EMSebi)
-
-
 ## کنترل اختصاصی کاربر
 در تب دسترسی کاربران، پیش‌فرض اختصاصی مستقل از تیک‌های گروه مجاز انتخاب می‌شود. تغییر پیش‌فرض اختصاصی انتخاب ذخیره‌شده را پاک می‌کند؛ در غیر این صورت آخرین مسیر حفظ می‌شود. در تب کاربران آنلاین، مدیر می‌تواند مستقیماً مسیر هر نشست و IP را جداگانه تغییر دهد، بدون اعطای مجوز انتخاب به کاربر.
 
@@ -303,3 +297,17 @@ docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager
 
 ## بکاپ پروفایل‌ها
 تب بکاپ، پروفایل‌ها، دسترسی‌ها، پیش‌فرض اختصاصی و آخرین انتخاب‌ها را به JSON صادر و بازیابی می‌کند. رمزها و اطلاعات ورود روتر در فایل نیستند؛ فایل را خصوصی نگه دارید. بازیابی با تأیید مدیر و فقط برای همان روتر انجام می‌شود و در همگام‌سازی بعدی اثر می‌گذارد. این قابلیت بکاپ کامل رمزنگاری‌شده دیتابیس نیست.
+
+---
+
+### سازنده و حمایت مالی | Author & Support
+
+**Ebrahim Mamani / ابراهیم مامانی (EMSebi)** · [GitHub](https://github.com/emsebi) · [Telegram](https://t.me/EMSebi) · [★ Star](https://github.com/emsebi/MikroTik-Route-Manager) · [Donate / حمایت مالی](https://reymit.ir/EMSebi)
+
+<details>
+<summary>Crypto donations / حمایت با ارز دیجیتال</summary>
+
+- BTC: `bc1qy5ktdduz7p23nds67u4tmpa3se4cetxsnurzr0`
+- USDT (TRC20): `TTtgCYCdWR8PxdacyWgaRPX6cj4raD2BxH`
+
+</details>
