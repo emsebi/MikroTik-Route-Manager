@@ -1,0 +1,102 @@
+name: Deploy verified Route Manager build to lab VM
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/vm-deploy.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ems-route-manager-lab-deploy
+  cancel-in-progress: false
+jobs:
+  tests:
+    if: github.repository == 'emsebi/MikroTik-Route-Manager' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: docker build -t mikrotik-route-manager:ci .
+  deploy:
+    needs: tests
+    runs-on: [self-hosted, Linux, X64, ems-ipam-lab]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update existing standalone Route Manager only
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          name=mikrotik-route-manager
+          docker container inspect "$name" >/dev/null
+          workdir="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$name")"
+          project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$name")"
+          service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$name")"
+          files="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$name")"
+          old_image="$(docker inspect --format '{{.Image}}' "$name")"
+          [[ "$project" =~ ^[a-z0-9_-]*route[-_]?manager[a-z0-9_-]*$ && "$service" == route-manager ]]
+          [[ -d "$workdir" && -f "$workdir/.env" && -f "$files" && "$files" == "$workdir/"* && "$files" != *,* ]]
+          [[ "$(docker inspect --format '{{.State.Running}}' "$name")" == true ]]
+          volume="$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$name")"
+          [[ "$volume" =~ ^[a-zA-Z0-9_-]*route[-_]?manager[a-zA-Z0-9_-]*$ ]]
+          [[ "$(docker inspect --format '{{len .Mounts}}' "$name")" == 1 ]]
+          old_url="$(docker inspect --format '{{range (index .NetworkSettings.Ports "8080/tcp")}}{{.HostIp}}:{{.HostPort}}{{end}}' "$name")"
+          [[ "$old_url" =~ ^[0-9.]+:[0-9]+$ ]]
+          health_host="${old_url/0.0.0.0:/127.0.0.1:}"
+          health="http://$health_host/healthz"
+          curl --noproxy '*' -fsS --max-time 5 "$health" >/dev/null
+          base=(docker compose --project-directory "$workdir" --env-file "$workdir/.env" -p "$project" -f "$files")
+          config="$(mktemp)"
+          override="$(mktemp --suffix=.yaml)"
+          trap 'rm -f "$config" "$override"' EXIT
+          "${base[@]}" config --format json > "$config"
+          python3 - "$config" "$volume" "$old_url" <<'PY'
+          import json, sys
+          c=json.load(open(sys.argv[1])); s=c["services"]["route-manager"]
+          assert s["container_name"]=="mikrotik-route-manager"
+          m=s["volumes"]; assert len(m)==1 and m[0]["type"]=="volume" and m[0]["target"]=="/data"
+          assert c["volumes"][m[0]["source"]]["name"]==sys.argv[2]
+          p=s["ports"]; assert len(p)==1 and p[0]["target"]==8080
+          assert str(p[0].get("host_ip","0.0.0.0"))+":"+str(p[0]["published"])==sys.argv[3]
+          PY
+          candidate="mikrotik-route-manager:lab-${GITHUB_SHA:0:12}"
+          rollback="mikrotik-route-manager:rollback-${GITHUB_RUN_ID}"
+          docker image tag "$old_image" "$rollback"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$candidate" "$GITHUB_WORKSPACE"
+          backup="$(mktemp -d "$HOME/ems-route-manager-backup.XXXXXXXX")"
+          # Stop only this container for a consistent, private volume snapshot.
+          docker stop "$name" >/dev/null
+          if ! docker cp -a "$name:/data/." "$backup/"; then
+            docker start "$name" >/dev/null
+            exit 1
+          fi
+          switch_image() {
+            printf 'services:\n  route-manager:\n    image: %s\n' "$1" > "$override"
+            "${base[@]}" -f "$override" up -d --no-build --no-deps --force-recreate route-manager
+          }
+          wait_health() {
+            for n in $(seq 1 30); do
+              if curl --noproxy '*' -fsS --max-time 2 "$health" >/dev/null; then return 0; fi
+              sleep 2
+            done
+            return 1
+          }
+          if switch_image "$candidate" && wait_health && [[ "$(docker inspect --format '{{.Image}}' "$name")" == "$(docker image inspect --format '{{.Id}}' "$candidate")" ]]; then
+            echo "Verified lab deployment: $GITHUB_SHA"
+            echo "Existing published port and volume preserved; healthz HTTP success."
+          else
+            echo "Deployment failed; restoring old image and volume snapshot." >&2
+            docker stop "$name" >/dev/null 2>&1 || true
+            # Restore the snapshot using the trusted previous image; never mount other project volumes.
+            docker run --rm --network none --user 0 --entrypoint python \
+              --mount "type=volume,source=$volume,target=/data" \
+              --mount "type=bind,source=$backup,target=/backup,readonly" \
+              "$rollback" -c 'import os,shutil; from pathlib import Path; p=Path("/data"); [(shutil.rmtree(x) if x.is_dir() and not x.is_symlink() else x.unlink()) for x in p.iterdir()]; shutil.copytree("/backup",p,dirs_exist_ok=True); [os.chown(x,10001,10001) for x in [p,*p.rglob("*")]]'
+            switch_image "$rollback"
+            wait_health
+            exit 1
+          fi
