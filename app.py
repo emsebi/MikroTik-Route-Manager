@@ -6,6 +6,7 @@ import argparse
 import contextvars
 import concurrent.futures
 import destination_lists as dst
+import feed_exports as feeds
 import base64
 import getpass
 import hashlib
@@ -173,6 +174,56 @@ def sync_destinations():
         save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())))
         return result
 
+FEED_LOCK=threading.RLock()
+
+def feed_rows():
+    with admin_db() as cx:
+        return [dict(r) for r in cx.execute('SELECT * FROM destination_feeds ORDER BY name')]
+
+def feed_save(name, config, enabled):
+    name=feeds.name(name)
+    if not config or any(k not in destination_catalog() or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
+        raise ValueError('Select at least one valid service and list name')
+    catalog=destination_catalog()
+    # Freeze the source definition so exports do not depend on router settings.
+    snapshot={k:[catalog[k][0],catalog[k][1],v] for k,v in config.items()}
+    with FEED_LOCK, admin_db() as cx:
+        if cx.execute('SELECT COUNT(*) FROM destination_feeds').fetchone()[0]>=100 and not cx.execute('SELECT 1 FROM destination_feeds WHERE name=?',(name,)).fetchone():
+            raise ValueError('Maximum 100 export feeds')
+        cx.execute('INSERT INTO destination_feeds(name,config,enabled) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,attempt=0',
+                   (name,json.dumps(snapshot),int(enabled)))
+
+def generate_feed(name):
+    name=feeds.name(name)
+    with FEED_LOCK:
+        with admin_db() as cx:
+            row=cx.execute('SELECT * FROM destination_feeds WHERE name=?',(name,)).fetchone()
+            if not row: raise ValueError('Unknown feed')
+            config=json.loads(row['config'])
+            cx.execute('UPDATE destination_feeds SET attempt=? WHERE name=?',(int(time.time()),name))
+        try:
+            desired=dst.desired_lists({k:v[2] for k,v in config.items()},lambda k:dst.prefixes(k,catalog=config),config)
+            data=feeds.render(name,desired)
+            # Only public, validated destination prefixes are ever published.
+            feeds.publish(BASE/'exports',name,data)
+        except Exception:
+            with admin_db() as cx:
+                cx.execute("UPDATE destination_feeds SET status='Failed; last valid file retained' WHERE name=?",(name,))
+            raise
+        with admin_db() as cx:
+            cx.execute('UPDATE destination_feeds SET last_success=?,status=? WHERE name=?',
+                       (int(time.time()),str(sum(map(len,desired.values())))+' prefixes',name))
+
+def feed_loop():
+    while True:
+        try:
+            for row in feed_rows():
+                if row['enabled'] and time.time()-row['last_success']>=86400 and time.time()-row['attempt']>=900:
+                    try: generate_feed(row['name'])
+                    except Exception: pass
+        except Exception: pass
+        time.sleep(60)
+
 PROFILE_ATTEMPTS = {}
 PROFILE_ATTEMPTS_LOCK = threading.Lock()
 VALID_LIST = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
@@ -259,6 +310,7 @@ def init_db():
         cx.executescript('''
         CREATE TABLE IF NOT EXISTS router_registry (id TEXT PRIMARY KEY, name TEXT NOT NULL, cidrs TEXT NOT NULL);
         INSERT OR IGNORE INTO router_registry(id,name,cidrs) VALUES ('main','Router-01','');
+        CREATE TABLE IF NOT EXISTS destination_feeds (name TEXT PRIMARY KEY, config TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0, attempt INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Not generated');
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -1090,7 +1142,7 @@ I18N_JS = "'use strict';\n/* EMS bilingual UI: never translate user-entered grou
 ADMIN_JS = r"""
 document.addEventListener('change',function(event){const field=event.target.closest('[data-backup-file]');if(!field||!field.files.length)return;const file=field.files[0];const target=document.getElementById('backup-json');if(!target)return;if(file.size>512000){target.value='';alert('Backup exceeds 512 KB');return;}const reader=new FileReader();reader.onload=()=>{target.value=String(reader.result);};reader.readAsText(file);});
 function showAdminTab(name){if(!document.querySelectorAll)return;const panels=[...document.querySelectorAll('[data-admin-panel]')];if(!panels.some(p=>p.dataset.adminPanel===name))name=panels[0]?.dataset.adminPanel||'online';for(const p of panels)p.hidden=p.dataset.adminPanel!==name;for(const b of document.querySelectorAll('[data-admin-tab]'))b.setAttribute('aria-selected',String(b.dataset.adminTab===name));try{sessionStorage.setItem('ems-admin-tab',name)}catch(e){}}
-let initialAdminTab='online';try{initialAdminTab=location.hash==='#destinations'?'destinations':sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
+let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports'].includes(location.hash)?location.hash.slice(1):sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
 document.addEventListener('click', function(event) {
   const tab = event.target.closest('[data-admin-tab]');
   if(tab){showAdminTab(tab.dataset.adminTab);return;}
@@ -1436,6 +1488,9 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def request_scope(self, path, form=None):
         rows=routers()
+        if path.startswith('/admin/feeds/'):
+            # Global export configuration, independent of selected router.
+            return 'main' if not self.admin_name() else (form.get('router_id',['main'])[0] if form is not None and form.get('router_id',['main'])[0] in {r['id'] for r in rows} else 'main')
         if path.startswith('/admin'):
             if not self.admin_name():
                 return 'main'
@@ -1471,6 +1526,23 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
     def scoped_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            match=re.fullmatch(r'/exports/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.rsc',path)
+            if match:
+                name=match.group(1)
+                row=next((r for r in feed_rows() if r['name']==name and r['enabled']),None)
+                target=BASE/'exports'/(name+'.rsc')
+                if not row or not target.is_file():
+                    return self.send_html('Feed not available',404)
+                data=target.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type','text/plain; charset=us-ascii')
+                self.send_header('Content-Disposition','attachment; filename="'+name+'.rsc"')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == '/assets/i18n.js':
                 data = I18N_JS.encode('utf-8')
                 self.send_response(200)
@@ -1681,6 +1753,17 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 with router_scope(rid):
                     audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
                 return self.redirect('/admin?router='+rid)
+            elif path == '/admin/feeds/save':
+                config={key:value('feed_list_'+key).strip() for key in destination_catalog() if value('feed_enable_'+key)=='1'}
+                feed_save(value('feed_name').strip(),config,value('publish')=='1')
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/generate':
+                generate_feed(value('feed_name'))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/disable':
+                with FEED_LOCK, admin_db() as cx:
+                    cx.execute('UPDATE destination_feeds SET enabled=0 WHERE name=?',(feeds.name(value('feed_name')),))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
             elif path == '/admin/destinations/custom':
                 add_custom_destination(value('service_name'),value('asns'),value('address_list').strip())
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
@@ -2147,6 +2230,19 @@ a:hover{text-decoration:underline}
         tabs = [('online','کاربران آنلاین',online+users),('profiles','پروفایل‌ها',profiles),('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','بکاپ و رویدادها',backup_panel+audit_panel)]
         if meta['mode']=='destination':
             tabs=[('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','رویدادها',audit_panel)]
+        export_panel=f'<section class="card"><h2>File Exports (.rsc)</h2><p class="muted">بدون دسترسی REST یا ثبت روتر. فایل عمومی فقط شامل Prefix و نام Address List است. از HTTPS معتبر استفاده کنید.</p><form method="post" action="/admin/feeds/save">{csrf}<label>نام فایل<input name="feed_name" placeholder="DST-VPN" required maxlength="64"></label>'
+        for key,(label,asns,suggest) in destination_catalog().items():
+            export_panel+=f'<div class="permission-record"><label><input type="checkbox" name="feed_enable_{key}" value="1"> {escape(label)}</label><input name="feed_list_{key}" value="{escape(suggest)}" maxlength="64"></div>'
+        export_panel+='<label><input type="checkbox" name="publish" value="1"> انتشار عمومی فایل و بروزرسانی خودکار هر ۲۴ ساعت</label><button>ذخیره فایل</button></form></section>'
+        for row in feed_rows():
+            name=row['name']
+            path='/exports/'+name+'.rsc'
+            stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(row['last_success'])) if row['last_success'] else '—'
+            export_panel+=f'<section class="card"><h3>{escape(name)}.rsc</h3><p class="muted">{escape(row["status"])} · {escape(stamp)}</p>'
+            if row['enabled']:
+                export_panel+=f'<p><a href="{path}">{path}</a></p><form method="post" action="/admin/feeds/disable">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button class="secondary">توقف انتشار</button></form>'
+            export_panel+=f'<form method="post" action="/admin/feeds/generate">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button>Generate Now</button></form></section>'
+        tabs.append(('exports','File Exports',export_panel))
         if adding:
             tabs=[('settings','افزودن روتر',settings_panel)]
         buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false">'+label+'</button>' for k,label,_ in tabs)
@@ -2187,6 +2283,7 @@ def run():
     server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
     print(f'EMS Route Manager listening on {HOST}:{PORT}',flush=True)
     threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
+    threading.Thread(target=feed_loop, daemon=True, name='destination-exports').start()
     server.serve_forever()
 
 def option_ids_from_lists(names):
