@@ -77,6 +77,30 @@ class RouterIsolationTest(unittest.TestCase):
         app.BASE,app.DB_FILE=self.old
     def config(self,host):
         return {'router_host':host,'router_port':'443','router_user':'ems','router_pass':'test-secret','router_verify_tls':'true'}
+    def test_destination_only_and_custom_asn(self):
+        app.save_router_meta('Feed only','',self.config('192.0.2.1'),mode='destination')
+        fake=FakeRouter()
+        with patch.object(app,'router_request',side_effect=fake):
+            self.assertEqual(app.active_sessions(),[])
+            self.assertEqual(app.reconcile_all(),0)
+            self.assertEqual(fake.calls,[])
+            with self.assertRaises(PermissionError):
+                app.select_router('10.10.1.10')
+            key=app.add_custom_destination('Example company','AS15169, 36040','DST-COMPANY')
+            self.assertEqual(app.destination_config(),{})
+            self.assertEqual(tuple(app.destination_catalog()[key][1]),(15169,36040))
+            app.save_destinations({key:'DST-COMPANY'})
+            with patch.object(dst,'prefixes',return_value={'8.8.8.0/24'}):
+                self.assertEqual(app.sync_destinations()['added'],1)
+            self.assertEqual(fake.rows[0]['list'],'DST-COMPANY')
+            self.assertFalse(any('ppp/' in c[1] or 'hotspot/' in c[1] for c in fake.calls))
+        other=app.save_router_meta('Full','10.10.1.0/24',self.config('192.0.2.2'),True)
+        self.assertEqual(app.select_router('10.10.1.10'),other)
+        with app.router_scope(other):
+            self.assertNotIn(key,app.destination_catalog())
+        for value in ('AS0','4294967296','ASx','https://example.com'):
+            with self.assertRaises(ValueError):
+                dst.parse_asns(value)
     def test_isolation_and_legacy_preservation(self):
         app.save_group('Existing',['SOURCE-A'])
         app.save_router_meta('First','10.10.1.0/24',self.config('192.0.2.1'))
