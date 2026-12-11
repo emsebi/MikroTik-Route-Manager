@@ -2,7 +2,7 @@
 FROM python:3.12-alpine
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data BIND=0.0.0.0 PORT=8080
 WORKDIR /app
-COPY app.py ems_list.py destination_lists.py /app/
+COPY app.py ems_list.py destination_lists.py feed_exports.py /app/
 COPY ems-list /usr/local/bin/ems-list
 RUN chmod 755 /usr/local/bin/ems-list
 RUN addgroup -S -g 10001 routepanel && adduser -S -D -H -u 10001 -G routepanel routepanel \
