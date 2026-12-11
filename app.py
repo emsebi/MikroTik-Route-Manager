@@ -84,14 +84,19 @@ def router_meta():
 def select_router(ip):
     return dst.choose_router(routers(),ip)
 
-def save_router_meta(name,cidrs,updates,new=False):
+def save_router_meta(name,cidrs,updates,new=False,mode='full'):
+    if mode not in ('full','destination'):
+        raise ValueError('Invalid router mode')
     name=name.strip()
     if not name or len(name)>70:
         raise ValueError('Router name is required')
     with REGISTRY_LOCK:
         rows=routers()
         rid=secrets.token_hex(16) if new else ROUTER_ID.get()
-        if cidrs.strip() or new or len(rows)>1:
+        others=[r for r in rows if r['id']!=rid and r.get('mode','full')=='full']
+        if mode=='destination':
+            cidrs=''
+        elif cidrs.strip() or others:
             cidrs=dst.check_ranges(rows,rid,cidrs)
         else:
             cidrs=''
@@ -111,8 +116,28 @@ def save_router_meta(name,cidrs,updates,new=False):
                 raise ValueError('Existing router endpoint cannot be reassigned in multi-router mode')
             save_settings(**updates)
             with admin_db() as cx:
-                cx.execute('INSERT INTO router_registry(id,name,cidrs) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cidrs=excluded.cidrs',(rid,name,cidrs))
+                cx.execute('INSERT INTO router_registry(id,name,cidrs,mode) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cidrs=excluded.cidrs,mode=excluded.mode',(rid,name,cidrs,mode))
     return rid
+
+def destination_catalog():
+    catalog=dict(dst.CATALOG)
+    catalog.update(json.loads(setting('custom_destinations','{}')))
+    return catalog
+
+def add_custom_destination(label,asn_text,list_name):
+    label=label.strip()
+    if not 1<=len(label)<=70 or not dst.LIST_RE.fullmatch(list_name):
+        raise ValueError('Invalid service name or Address List')
+    asns=dst.parse_asns(asn_text)
+    with ROUTER_LOCK:
+        if any(label.casefold()==v[0].casefold() for v in destination_catalog().values()):
+            raise ValueError('Service name already exists')
+        custom=json.loads(setting('custom_destinations','{}'))
+        if len(custom)>=100: raise ValueError('Maximum 100 custom services per router')
+        key='custom_'+secrets.token_hex(8)
+        custom[key]=[label,asns,list_name]
+        save_settings(custom_destinations=json.dumps(custom))
+        return key
 
 def destination_config():
     return json.loads(setting('destination_config','{}'))
@@ -122,7 +147,7 @@ def destination_reserved():
 
 def save_destinations(config,confirm=False):
     with ROUTER_LOCK:
-        if any(k not in dst.CATALOG or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
+        if any(k not in destination_catalog() or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
             raise ValueError('Invalid service or list name')
         if set(config.values()) & {o['list_name'] for o in all_options()}:
             raise ValueError('Destination lists must be distinct from source profiles')
@@ -137,7 +162,11 @@ def sync_destinations():
         if set(config.values()) & {o['list_name'] for o in all_options()}:
             raise ValueError('Destination/source profile collision')
         try:
-            result=dst.sync(config,router_request)
+            catalog=destination_catalog()
+            if any(k not in dst.CATALOG for k in config):
+                result=dst.sync(config,router_request,lambda key:dst.prefixes(key,catalog=catalog),catalog)
+            else:
+                result=dst.sync(config,router_request)
         except Exception:
             save_settings(destination_status='Sync failed; previous managed prefixes retained where possible')
             raise
@@ -229,7 +258,7 @@ def init_db():
     with db() as cx:
         cx.executescript('''
         CREATE TABLE IF NOT EXISTS router_registry (id TEXT PRIMARY KEY, name TEXT NOT NULL, cidrs TEXT NOT NULL);
-        INSERT OR IGNORE INTO router_registry VALUES ('main','Router-01','');
+        INSERT OR IGNORE INTO router_registry(id,name,cidrs) VALUES ('main','Router-01','');
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -251,6 +280,8 @@ def init_db():
           id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL,
           target TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL);
         ''')
+        if 'mode' not in {r['name'] for r in cx.execute('PRAGMA table_info(router_registry)')}:
+            cx.execute("ALTER TABLE router_registry ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'")
         # Forward-compatible schema migration: preserve all existing groups and user choices.
         group_columns = {r['name'] for r in cx.execute('PRAGMA table_info(groups)')}
         if 'icon' not in group_columns:
@@ -383,6 +414,7 @@ def router_request(method, path, payload=None, timeout=8):
 
 def active_sessions():
     """Read active identities directly from router. Never trust usernames from browser."""
+    if router_meta()['mode']!='full': return []
     ppp = router_request('GET', 'ppp/active')
     hotspot = router_request('GET', 'ip/hotspot/active')
     sessions = []
@@ -787,6 +819,7 @@ def select_profile(actor, principal, group_id, password, sessions, ip):
 
 
 def reconcile_session(sess, selected):
+    if router_meta()['mode']!='full': raise PermissionError('Destination-only router')
     """Only add/remove records with the exact app ownership comment.
     Do not delete PPP-created dynamic or manually owned address-list entries.
     """
@@ -835,6 +868,7 @@ def reconcile_all():
     """Periodically bootstrap defaults, reapply saved choices, and purge stale
     records after disconnect/IP reassignment. Only app-owned records are purged.
     """
+    if router_meta()['mode']!='full': return 0
     opts = all_options()
     if not opts:
         return 0
@@ -1411,6 +1445,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 rid=form.get('router_id',['main' if len(rows)==1 else ''])[0]
             if rid not in {r['id'] for r in rows}:
                 raise PermissionError('Choose a valid router')
+            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and path not in ('/admin/router','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom'):
+                raise PermissionError('Destination-only router')
             return rid
         if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
             rid=select_router(self.client_ip())
@@ -1641,12 +1677,15 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 updates.update({'router_api_group':group,'router_api_policy':policy,
                                 'router_allow_source':source})
                 meta=router_meta()
-                rid=save_router_meta(value('router_name',meta['name']),value('cidrs',meta['cidrs']),updates,value('new_router')=='1')
+                rid=save_router_meta(value('router_name',meta['name']),value('cidrs',meta['cidrs']),updates,value('new_router')=='1',value('router_mode',meta['mode']))
                 with router_scope(rid):
                     audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
                 return self.redirect('/admin?router='+rid)
+            elif path == '/admin/destinations/custom':
+                add_custom_destination(value('service_name'),value('asns'),value('address_list').strip())
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
             elif path == '/admin/destinations/save':
-                config={key:value('list_'+key).strip() for key in dst.CATALOG if value('enable_'+key)=='1'}
+                config={key:value('list_'+key).strip() for key in destination_catalog() if value('enable_'+key)=='1'}
                 interval=int(value('interval','24'))
                 if interval not in (6,12,24,48): raise ValueError('Invalid sync interval')
                 save_destinations(config,value('confirm_mapping')=='1')
@@ -1874,6 +1913,7 @@ a:hover{text-decoration:underline}
         router_error = ''
         try:
             sessions = active_sessions()
+            if meta['mode']=='destination': router_request('GET','ip/firewall/address-list',timeout=2)
         except Exception as exc:
             sessions = []
             router_error = str(exc)
@@ -1887,7 +1927,7 @@ a:hover{text-decoration:underline}
                     router_request('GET','ip/firewall/address-list',timeout=1) or []) if x.get('list')})[:400]
             except Exception:
                 pass
-            for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+            for mode, endpoint in ((('ppp','ppp/secret'),('hotspot','ip/hotspot/user')) if meta['mode']=='full' else ()):
                 try:
                     known_users[mode] = {str(x['name']) for x in (
                         router_request('GET',endpoint,timeout=1) or []) if x.get('name')}
@@ -1904,7 +1944,7 @@ a:hover{text-decoration:underline}
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
         groups = all_groups()
         body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
-        selector='<section class="card"><h2>انتخاب روتر</h2><div class="profile-actions">'+''.join('<a class="pill" href="/admin?router='+r['id']+'">'+escape(r['name'])+(' ✓' if r['id']==meta['id'] else '')+'</a>' for r in routers())+'<a class="pill" href="/admin?router='+meta['id']+'&amp;new=1">+ افزودن روتر جدید</a></div><p class="muted">'+escape(meta['name'])+' · '+escape(meta['cidrs'] or 'Single router')+' · '+escape(testmsg)+'</p></section>'
+        selector='<section class="card"><h2>انتخاب روتر</h2><div class="profile-actions">'+''.join('<a class="pill" href="/admin?router='+r['id']+'">'+escape(r['name'])+(' ✓' if r['id']==meta['id'] else '')+'</a>' for r in routers())+'<a class="pill" href="/admin?router='+meta['id']+'&amp;new=1">+ افزودن روتر جدید</a></div><p class="muted">'+escape(meta['name'])+' · '+escape('Destination only' if meta['mode']=='destination' else meta['cidrs'] or 'Single router')+' · '+escape(testmsg)+'</p></section>'
         hero = body+selector
         body = f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
@@ -2018,7 +2058,8 @@ a:hover{text-decoration:underline}
             <input type="hidden" name="new_router" value="{1 if adding else 0}">
             <div class="grid">
               <label>نام روتر<input name="router_name" value="{escape('' if adding else meta['name'])}" required></label>
-              <label>رنج کاربران IPv4 (CIDR)<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
+              <label>حالت روتر<select name="router_mode"><option value="full" {'selected' if adding or meta['mode']=='full' else ''}>Full Route Manager</option><option value="destination" {'selected' if not adding and meta['mode']=='destination' else ''}>Destination Lists Only</option></select></label>
+              <label>رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
               <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
@@ -2089,7 +2130,7 @@ a:hover{text-decoration:underline}
         audit_panel = body
         config=destination_config()
         dest=f'<section class="card"><h2>Destination Lists</h2><p class="muted">IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.</p><form method="post" action="/admin/destinations/save">{csrf}'
-        for key,(label,asns,suggest) in dst.CATALOG.items():
+        for key,(label,asns,suggest) in destination_catalog().items():
             checked='checked' if key in config else ''
             source=', '.join('AS'+str(n) for n in asns) or 'Official CIDR'
             dest+=f'<div class="permission-record"><label><input type="checkbox" name="enable_{key}" value="1" {checked}> {escape(label)} · {escape(source)}</label><input name="list_{key}" list="router-lists" value="{escape(config.get(key,suggest))}" maxlength="64" placeholder="DST-VPN"></div>'
@@ -2099,10 +2140,13 @@ a:hover{text-decoration:underline}
         dest=dest.replace('list="router-lists"','list="destination-lists"')
         dest+=f'<label><input type="checkbox" name="auto" value="1" {auto}> بروزرسانی خودکار</label><label>ساعت<select name="interval">'+''.join(f'<option value="{n}" {"selected" if str(n)==interval else ""}>{n}</option>' for n in (6,12,24,48))+'</select></label>'
         dest+='<label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><button>ذخیره مقصدها</button></form>'
+        dest+=f'<details class="card"><summary>+ افزودن سرویس ASN دلخواه</summary><form method="post" action="/admin/destinations/custom">{csrf}<label>نام سرویس<input name="service_name" maxlength="70" required placeholder="Amazon / Ubuntu / Company"></label><label>ASN<input name="asns" required placeholder="AS12345, AS67890"></label><label>Address List<input name="address_list" list="destination-lists" required maxlength="64" placeholder="DST-COMPANY"></label><button>افزودن سرویس</button><p class="muted">سرویس جدید ابتدا غیرفعال است؛ سپس آن را تیک بزنید و ذخیره کنید.</p></form></details>'
         last=int(setting('destination_last','0'))
         stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(last)) if last else '—'
         dest+=f'<p class="muted">آخرین Sync موفق: {escape(stamp)} · {escape(setting("destination_status","Not synced"))}</p><form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section>'
         tabs = [('online','کاربران آنلاین',online+users),('profiles','پروفایل‌ها',profiles),('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','بکاپ و رویدادها',backup_panel+audit_panel)]
+        if meta['mode']=='destination':
+            tabs=[('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','رویدادها',audit_panel)]
         if adding:
             tabs=[('settings','افزودن روتر',settings_panel)]
         buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false">'+label+'</button>' for k,label,_ in tabs)
@@ -2119,7 +2163,7 @@ def sync_worker(rid,destinations=False):
                 if setting('destination_auto','0')=='1' and destination_config():
                     if time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600:
                         sync_destinations()
-            else:
+            elif router_meta()['mode']=='full':
                 reconcile_all()
         except Exception:
             # Never print REST credentials or upstream response bodies.
