@@ -3,6 +3,9 @@
 Only Python standard library. RouterOS 7 HTTPS REST API backend.
 """
 import argparse
+import contextvars
+import concurrent.futures
+import destination_lists as dst
 import base64
 import getpass
 import hashlib
@@ -36,7 +39,111 @@ TRUSTED_PROXY_IPS = {x.strip() for x in os.getenv('TRUSTED_PROXY_IPS', '').split
 HOTSPOT_FRAME_ORIGINS = tuple(x.strip() for x in os.getenv('HOTSPOT_FRAME_ORIGINS','http://10.1.1.240').split(',') if re.fullmatch(r'https?://[a-zA-Z0-9.:-]+',x.strip()))
 SESSION_TTL = 8 * 3600
 DB_LOCK = threading.RLock()
-ROUTER_LOCK = threading.RLock()
+ROUTER_ID = contextvars.ContextVar('router_id', default='main')
+REGISTRY_LOCK = threading.RLock()
+ROUTER_LOCKS = {}
+LOCK_MAP_GUARD = threading.Lock()
+class ScopedLock:
+    def __enter__(self):
+        with LOCK_MAP_GUARD:
+            lock=ROUTER_LOCKS.setdefault(ROUTER_ID.get(),threading.RLock())
+        lock.acquire()
+        return lock
+    def __exit__(self,*exc):
+        ROUTER_LOCKS[ROUTER_ID.get()].release()
+ROUTER_LOCK=ScopedLock()
+
+@contextmanager
+def router_scope(rid):
+    token=ROUTER_ID.set(rid)
+    try:
+        yield
+    finally:
+        ROUTER_ID.reset(token)
+
+def router_db_path():
+    rid=ROUTER_ID.get()
+    if rid=='main':
+        return DB_FILE
+    if not re.fullmatch(r'[0-9a-f]{32}',rid):
+        raise ValueError('Invalid router ID')
+    return BASE / ('router-'+rid+'.sqlite3')
+
+@contextmanager
+def admin_db():
+    with router_scope('main'), db() as cx:
+        yield cx
+
+def routers():
+    with admin_db() as cx:
+        return [dict(r) for r in cx.execute('SELECT * FROM router_registry ORDER BY id!="main",name')]
+
+def router_meta():
+    return next(r for r in routers() if r['id']==ROUTER_ID.get())
+
+def select_router(ip):
+    return dst.choose_router(routers(),ip)
+
+def save_router_meta(name,cidrs,updates,new=False):
+    name=name.strip()
+    if not name or len(name)>70:
+        raise ValueError('Router name is required')
+    with REGISTRY_LOCK:
+        rows=routers()
+        rid=secrets.token_hex(16) if new else ROUTER_ID.get()
+        if cidrs.strip() or new or len(rows)>1:
+            cidrs=dst.check_ranges(rows,rid,cidrs)
+        else:
+            cidrs=''
+        for row in rows:
+            if row['id']==rid: continue
+            if row['name'].casefold()==name.casefold():
+                raise ValueError('Duplicate router name')
+            with router_scope(row['id']):
+                if get_router_config()==(updates['router_host'],int(updates['router_port'])):
+                    raise ValueError('Router endpoint already registered')
+        if new and not updates.get('router_pass'):
+            raise ValueError('Password required for new router')
+        with router_scope(rid), ROUTER_LOCK:
+            if new:
+                init_db()
+            elif len(rows)>1 and get_router_config()!=(updates['router_host'],int(updates['router_port'])):
+                raise ValueError('Existing router endpoint cannot be reassigned in multi-router mode')
+            save_settings(**updates)
+            with admin_db() as cx:
+                cx.execute('INSERT INTO router_registry(id,name,cidrs) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cidrs=excluded.cidrs',(rid,name,cidrs))
+    return rid
+
+def destination_config():
+    return json.loads(setting('destination_config','{}'))
+
+def destination_reserved():
+    return set(json.loads(setting('destination_reserved','[]'))) | set(destination_config().values())
+
+def save_destinations(config,confirm=False):
+    with ROUTER_LOCK:
+        if any(k not in dst.CATALOG or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
+            raise ValueError('Invalid service or list name')
+        if set(config.values()) & {o['list_name'] for o in all_options()}:
+            raise ValueError('Destination lists must be distinct from source profiles')
+        if any(config.get(k)!=v for k,v in destination_config().items()) and not confirm:
+            raise ValueError('Confirm changed or disabled service mappings')
+        reserved=destination_reserved() | set(config.values())
+        save_settings(destination_config=json.dumps(config),destination_reserved=json.dumps(sorted(reserved)),destination_last='0')
+
+def sync_destinations():
+    with ROUTER_LOCK:
+        config=destination_config()
+        if set(config.values()) & {o['list_name'] for o in all_options()}:
+            raise ValueError('Destination/source profile collision')
+        try:
+            result=dst.sync(config,router_request)
+        except Exception:
+            save_settings(destination_status='Sync failed; previous managed prefixes retained where possible')
+            raise
+        save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())))
+        return result
+
 PROFILE_ATTEMPTS = {}
 PROFILE_ATTEMPTS_LOCK = threading.Lock()
 VALID_LIST = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
@@ -75,7 +182,7 @@ def verify_password(password, record):
 @contextmanager
 def db():
     with DB_LOCK:
-        cx = sqlite3.connect(DB_FILE, timeout=10)
+        cx = sqlite3.connect(router_db_path(), timeout=10)
         cx.row_factory = sqlite3.Row
         cx.execute('PRAGMA foreign_keys=ON')
         try:
@@ -121,6 +228,8 @@ def init_db():
     BASE.mkdir(parents=True, exist_ok=True)
     with db() as cx:
         cx.executescript('''
+        CREATE TABLE IF NOT EXISTS router_registry (id TEXT PRIMARY KEY, name TEXT NOT NULL, cidrs TEXT NOT NULL);
+        INSERT OR IGNORE INTO router_registry VALUES ('main','Router-01','');
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -160,7 +269,7 @@ def init_db():
         }
         for k, v in initial.items():
             cx.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', (k, v))
-        if not cx.execute('SELECT 1 FROM admins').fetchone():
+        if ROUTER_ID.get()=='main' and not cx.execute('SELECT 1 FROM admins').fetchone():
             admin_name = os.getenv('ADMIN_USER','admin')
             admin_password = os.getenv('ADMIN_PASSWORD','')
             if admin_password:
@@ -212,7 +321,7 @@ def default_panel_source():
 
 
 def setup_pending():
-    with db() as cx:
+    with admin_db() as cx:
         return not bool(cx.execute('SELECT 1 FROM admins LIMIT 1').fetchone())
 
 
@@ -221,7 +330,7 @@ def create_first_admin(password, confirm):
         raise ValueError('Choose a password of at least 12 characters and confirm it.')
     # The transaction and process lock prevent a second visitor replacing the first admin.
     digest = password_hash(password)
-    with db() as cx:
+    with admin_db() as cx:
         cx.execute('BEGIN IMMEDIATE')
         if cx.execute('SELECT 1 FROM admins LIMIT 1').fetchone():
             return False
@@ -287,6 +396,10 @@ def active_sessions():
         name = item.get('user') or item.get('name')
         if ip and name:
             sessions.append({'principal':'hotspot:'+name, 'ip':ip, 'name':name, 'kind':'HotSpot', 'session_id':str(item.get('.id',''))})
+    meta=router_meta()
+    if meta['cidrs']:
+        nets=dst.networks(meta['cidrs'])
+        sessions=[s for s in sessions if any(ipaddress.ip_address(s['ip']) in n for n in nets)]
     return sessions
 
 
@@ -340,6 +453,8 @@ def save_group(name, list_names, group_id=None, require_password=None, new_passw
     if len(set(lists)) != len(lists) or any(not VALID_LIST.fullmatch(x) for x in lists):
         raise ValueError('Duplicate or invalid address list name')
     with ROUTER_LOCK:
+        if set(lists) & destination_reserved():
+            raise ValueError('Destination list cannot be used as a source profile')
         with db() as cx:
             if group_id is not None:
                 row = cx.execute('SELECT id,password_hash,icon FROM groups WHERE id=?',(group_id,)).fetchone()
@@ -575,6 +690,8 @@ def export_profile_backup():
         cx.execute('BEGIN')
         result = {'format':'ems-route-profiles-v1',
                   'router':dict(cx.execute("SELECT key,value FROM settings WHERE key IN ('router_host','router_port')").fetchall())}
+        if ROUTER_ID.get()!='main':
+            result['router']['router_id']=ROUTER_ID.get()
         for table, fields in BACKUP_TABLES.items():
             result[table] = [dict(r) for r in cx.execute('SELECT '+','.join(fields)+' FROM '+table)]
     return result
@@ -587,7 +704,9 @@ def restore_profile_backup(raw):
     if not isinstance(data,dict) or set(data) != set(BACKUP_TABLES)|{'format','router'} or data['format']!='ems-route-profiles-v1':
         raise ValueError('Invalid profile backup format')
     host, port = get_router_config()
-    if data['router'] != {'router_host':host,'router_port':str(port)}:
+    expected_router={'router_host':host,'router_port':str(port)}
+    if ROUTER_ID.get()!='main': expected_router['router_id']=ROUTER_ID.get()
+    if data['router'] != expected_router:
         raise ValueError('Backup belongs to a different router endpoint')
     for table, fields in BACKUP_TABLES.items():
         rows=data[table]
@@ -612,6 +731,8 @@ def restore_profile_backup(raw):
     if not opts or any(not valid_id(r['id']) or not valid_id(r['group_id']) or r['group_id'] not in gids or not text(r['name'],100) or not isinstance(r['list_name'],str) or not VALID_LIST.fullmatch(r['list_name']) or type(r['is_default']) is not int or r['is_default'] not in (0,1) for r in opts):
         raise ValueError('Invalid address list in backup')
     unique(opts,'id'); unique(opts,'list_name')
+    if {r['list_name'] for r in opts} & destination_reserved():
+        raise ValueError('Backup conflicts with destination lists')
     if not any(r['is_default'] for r in opts):
         raise ValueError('A global default is required')
     oids={r['id'] for r in opts}
@@ -742,7 +863,7 @@ def reconcile_all():
     return len(sessions)
 
 
-def poll_loop():
+def legacy_poll_loop():
     # Avoid flooding logs with identical errors while the router is not configured.
     previous_status = None
     while True:
@@ -944,7 +1065,7 @@ document.addEventListener('click', function(event) {
   }
   const grant = event.target.closest('[data-grant-user]');
   if (grant) {
-    showAdminTab('users');
+    showAdminTab('online');
     const form = document.getElementById('grant-user-form');
     const saved=[...document.querySelectorAll('form[action="/admin/user/save"]')].find(f=>{const p=f.querySelector('[name="principal"]');return p && p.value===grant.dataset.grantService+':'+grant.dataset.grantUser;});
     if(saved){saved.closest('details').open=true;saved.scrollIntoView({behavior:'smooth',block:'center'});return;}
@@ -1201,6 +1322,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def redirect(self, location, cookies=None):
         self.send_response(303)
+        if location=='/admin' and ROUTER_ID.get()!='main':
+            location+='?router='+ROUTER_ID.get()
         self.send_header('Location',location)
         if cookies:
             self.send_header('Set-Cookie',cookies)
@@ -1217,7 +1340,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             data, sig = raw.value.rsplit('.', 1)
             name, stamp = json.loads(base64.urlsafe_b64decode(data+'='*(-len(data)%4)))
             if time.time()-int(stamp)>SESSION_TTL: return None
-            with db() as cx:
+            with admin_db() as cx:
                 record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
             if not record: return None
             expected = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
@@ -1227,7 +1350,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def make_cookie(self, name):
         data = base64.urlsafe_b64encode(json.dumps([name,int(time.time())]).encode()).decode().rstrip('=')
-        with db() as cx:
+        with admin_db() as cx:
             record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
         if not record: raise ValueError('Administrator not found')
         sig = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
@@ -1250,10 +1373,11 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         """Reusable per-session CSRF token for admin and source-IP-bound user forms."""
         admin = self.admin_name()
         identity = 'admin:'+admin if admin else 'user:'+self.client_ip()
+        if len(routers())>1: identity+=':'+ROUTER_ID.get()
         return hmac.new(self.server.csrf_key, identity.encode(), hashlib.sha256).hexdigest()
 
     def csrf_field(self):
-        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}">'
+        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}"><input type="hidden" name="router_id" value="{ROUTER_ID.get()}">'
 
     def first_setup_page(self, error=False):
         notice = '<p role="alert">رمزها باید یکسان و حداقل ۱۲ کاراکتر باشند.</p>' if error else ''
@@ -1264,7 +1388,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         name = self.admin_name()
         if not name:
             return False
-        with db() as cx:
+        with admin_db() as cx:
             row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
         return bool(row and verify_password('EMSebi-Setup-2026',row['password_hash']))
 
@@ -1272,7 +1396,39 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         body = '<section class="card"><h2>First login / تغییر رمز اولیه</h2><p>Set a new password before using administration.</p><form method="post" action="/admin/change-password">'+self.csrf_field()+'<label>Current / رمز فعلی<input type="password" name="current" required></label><label>New / رمز جدید<input type="password" name="new" minlength="12" required></label><label>Confirm / تکرار رمز<input type="password" name="confirm" minlength="12" required></label><button>Save / ذخیره</button></form></section>'
         return self.send_html(render(body,'مدیریت'))
 
+    def request_scope(self, path, form=None):
+        rows=routers()
+        if path.startswith('/admin'):
+            if not self.admin_name():
+                return 'main'
+            if form is None:
+                rid=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('router',['main'])[0]
+            else:
+                rid=form.get('router_id',['main' if len(rows)==1 else ''])[0]
+            if rid not in {r['id'] for r in rows}:
+                raise PermissionError('Choose a valid router')
+            return rid
+        if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
+            rid=select_router(self.client_ip())
+            if form is not None and len(rows)>1 and form.get('router_id',[''])[0]!=rid:
+                raise PermissionError('Router selection expired; reload the page')
+            return rid
+        return 'main'
+
     def do_GET(self):
+        path=urllib.parse.urlsplit(self.path).path
+        try:
+            with router_scope(self.request_scope(path)):
+                if path in ('/','/hotspot/widget'):
+                    with ROUTER_LOCK:
+                        if self.request_scope(path)!=ROUTER_ID.get():
+                            raise PermissionError('Router selection changed')
+                        return self.scoped_GET()
+                return self.scoped_GET()
+        except (PermissionError, ValueError):
+            return self.send_html(render('<p>IP یا روتر معتبر شناسایی نشد.</p>'),403)
+
+    def scoped_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
             if path == '/assets/i18n.js':
@@ -1327,9 +1483,19 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         return urllib.parse.parse_qs(body, keep_blank_values=True)
 
     def do_POST(self):
+        path=urllib.parse.urlsplit(self.path).path
+        try:
+            values=self.read_form()
+            with router_scope(self.request_scope(path,values)), ROUTER_LOCK:
+                if self.request_scope(path,values)!=ROUTER_ID.get():
+                    raise PermissionError('Router selection changed')
+                return self.scoped_POST(values)
+        except (PermissionError, ValueError):
+            return self.send_html(render('<p>درخواست یا روتر معتبر نیست.</p>'),400)
+
+    def scoped_POST(self,values):
         path = urllib.parse.urlsplit(self.path).path
         try:
-            values = self.read_form()
             value = lambda key, default='': values.get(key,[default])[0]
             if path == '/setup':
                 if not setup_pending():
@@ -1347,7 +1513,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 if setup_pending():
                     return self.redirect('/setup')
                 username, password = value('username'), value('password')
-                with db() as cx:
+                with admin_db() as cx:
                     r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
                 if r and verify_password(password, r['password_hash']):
                     return self.redirect('/admin', self.make_cookie(username))
@@ -1470,8 +1636,19 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                         raise ValueError('Panel source must be an IPv4 CIDR')
                 updates.update({'router_api_group':group,'router_api_policy':policy,
                                 'router_allow_source':source})
-                save_settings(**updates)
-                audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+                meta=router_meta()
+                rid=save_router_meta(value('router_name',meta['name']),value('cidrs',meta['cidrs']),updates,value('new_router')=='1')
+                with router_scope(rid):
+                    audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+                return self.redirect('/admin?router='+rid)
+            elif path == '/admin/destinations/save':
+                config={key:value('list_'+key).strip() for key in dst.CATALOG if value('enable_'+key)=='1'}
+                interval=int(value('interval','24'))
+                if interval not in (6,12,24,48): raise ValueError('Invalid sync interval')
+                save_destinations(config,value('confirm_mapping')=='1')
+                save_settings(destination_interval=str(interval),destination_auto='1' if value('auto')=='1' else '0')
+            elif path == '/admin/destinations/sync':
+                sync_destinations()
             elif path == '/admin/default':
                 list_name = value('default_list')
                 with db() as cx:
@@ -1487,7 +1664,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                     raise ValueError('New password cannot be empty')
                 if self.needs_password_change() and (len(new)<12 or new=='EMSebi-Setup-2026' or new!=value('confirm')):
                     raise ValueError('Choose a new password of at least 12 characters and confirm it')
-                with db() as cx:
+                with admin_db() as cx:
                     row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(actor,)).fetchone()
                     if not row or not verify_password(current,row['password_hash']):
                         raise PermissionError('Current password is incorrect')
@@ -1502,6 +1679,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 audit(actor,name,'add_group',{})
             elif path == '/admin/option':
                 name, lst = value('name').strip(), value('list').strip()
+                if lst in destination_reserved(): raise ValueError('Destination list reserved')
                 if not name or len(name)>70 or not VALID_LIST.fullmatch(lst):
                     raise ValueError('Invalid route option or address-list name')
                 with db() as cx:
@@ -1532,7 +1710,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 name, pw = value('username').strip(), value('password')
                 if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or not pw:
                     raise ValueError('Invalid admin name or empty password')
-                with db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
+                with admin_db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
                 audit(actor,name,'new_admin',{})
             else:
                 return self.send_html(render('Not found'),404)
@@ -1686,6 +1864,8 @@ a:hover{text-decoration:underline}
 
 
     def admin_page(self):
+        meta=router_meta()
+        adding=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('new')==['1']
         router_error = ''
         try:
             sessions = active_sessions()
@@ -1719,7 +1899,8 @@ a:hover{text-decoration:underline}
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
         groups = all_groups()
         body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
-        hero = body
+        selector='<section class="card"><h2>انتخاب روتر</h2><div class="profile-actions">'+''.join('<a class="pill" href="/admin?router='+r['id']+'">'+escape(r['name'])+(' ✓' if r['id']==meta['id'] else '')+'</a>' for r in routers())+'<a class="pill" href="/admin?router='+meta['id']+'&amp;new=1">+ افزودن روتر جدید</a></div><p class="muted">'+escape(meta['name'])+' · '+escape(meta['cidrs'] or 'Single router')+' · '+escape(testmsg)+'</p></section>'
+        hero = body+selector
         body = f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
         <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
@@ -1822,11 +2003,17 @@ a:hover{text-decoration:underline}
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
         profiles += body
+        if adding:
+            host,port,router_user='','443',''
+            tls_checked=True
         body = f'''<details class="card" id="router-connection" open>
           <summary>اتصال MikroTik و ساخت کانفیگ REST API</summary>
           <p class="muted">{escape(testmsg)}. یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.</p>
           <form id="router-connection-form" method="post" action="/admin/router" autocomplete="off">{csrf}
+            <input type="hidden" name="new_router" value="{1 if adding else 0}">
             <div class="grid">
+              <label>نام روتر<input name="router_name" value="{escape('' if adding else meta['name'])}" required></label>
+              <label>رنج کاربران IPv4 (CIDR)<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
               <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
@@ -1895,12 +2082,54 @@ a:hover{text-decoration:underline}
             body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
         body += '</table></section>'
         audit_panel = body
-        tabs = [('online','کاربران آنلاین',online),('profiles','پروفایل‌ها',profiles),('users','دسترسی کاربران',users),('settings','تنظیمات اولیه',settings_panel),('backup','بکاپ',backup_panel),('audit','رویدادهای اخیر',audit_panel)]
+        config=destination_config()
+        dest=f'<section class="card"><h2>Destination Lists</h2><p class="muted">IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.</p><form method="post" action="/admin/destinations/save">{csrf}'
+        for key,(label,asns,suggest) in dst.CATALOG.items():
+            checked='checked' if key in config else ''
+            source=', '.join('AS'+str(n) for n in asns) or 'Official CIDR'
+            dest+=f'<div class="permission-record"><label><input type="checkbox" name="enable_{key}" value="1" {checked}> {escape(label)} · {escape(source)}</label><input name="list_{key}" list="router-lists" value="{escape(config.get(key,suggest))}" maxlength="64" placeholder="DST-VPN"></div>'
+        interval=setting('destination_interval','24')
+        auto='checked' if setting('destination_auto','0')=='1' else ''
+        dest+='<datalist id="destination-lists">'+''.join('<option value="'+escape(n)+'">' for n in known_lists)+'</datalist>'
+        dest=dest.replace('list="router-lists"','list="destination-lists"')
+        dest+=f'<label><input type="checkbox" name="auto" value="1" {auto}> بروزرسانی خودکار</label><label>ساعت<select name="interval">'+''.join(f'<option value="{n}" {"selected" if str(n)==interval else ""}>{n}</option>' for n in (6,12,24,48))+'</select></label>'
+        dest+='<label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><button>ذخیره مقصدها</button></form>'
+        last=int(setting('destination_last','0'))
+        stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(last)) if last else '—'
+        dest+=f'<p class="muted">آخرین Sync موفق: {escape(stamp)} · {escape(setting("destination_status","Not synced"))}</p><form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section>'
+        tabs = [('online','کاربران آنلاین',online+users),('profiles','پروفایل‌ها',profiles),('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','بکاپ و رویدادها',backup_panel+audit_panel)]
+        if adding:
+            tabs=[('settings','افزودن روتر',settings_panel)]
         buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false">'+label+'</button>' for k,label,_ in tabs)
         panels = ''.join('<div data-admin-panel="'+k+'"'+(' hidden' if k!='online' else '')+'>'+content+'</div>' for k,_,content in tabs)
         style = '<style>.admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.admin-tabs button{flex:1;min-width:110px}.admin-tabs button[aria-selected="true"]{outline:2px solid #70a4ff;outline-offset:2px}[data-admin-panel][hidden]{display:none!important}.online-route-buttons{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 14px}.online-route-buttons .online-route-button{width:auto;min-height:38px;padding:7px 12px;border-radius:10px;font-size:12px;flex:0 0 auto}.online-route-buttons .online-route-button.is-active{background:linear-gradient(120deg,#307ee2,#7958e3)!important;border:1px solid #98b1ff!important;color:#fff!important;opacity:1!important;box-shadow:0 0 0 2px rgba(112,164,255,.23);cursor:default}.online-user .chosen{margin-top:10px}</style>'
         self.send_html(render(hero+style+'<nav class="admin-tabs" aria-label="Admin sections">'+buttons+'</nav>'+panels,'مدیریت'))
 
+
+def sync_worker(rid,destinations=False):
+    with router_scope(rid), ROUTER_LOCK:
+        try:
+            if not setting('router_user') or not setting('router_pass'): return
+            if destinations:
+                if setting('destination_auto','0')=='1' and destination_config():
+                    if time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600:
+                        sync_destinations()
+            else:
+                reconcile_all()
+        except Exception:
+            # Never print REST credentials or upstream response bodies.
+            pass
+
+def poll_loop():
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as routes, concurrent.futures.ThreadPoolExecutor(max_workers=2) as destinations:
+        pending={}
+        while True:
+            for r in routers():
+                for kind,pool in ((False,routes),(True,destinations)):
+                    key=(r['id'],kind)
+                    if key not in pending or pending[key].done():
+                        pending[key]=pool.submit(sync_worker,r['id'],kind)
+            time.sleep(30)
 
 def run():
     init_db()
@@ -2036,7 +2265,7 @@ def cli(argv):
             cx.execute('UPDATE options SET is_default=1 WHERE id=?',(row['id'],))
         print('Default for NEW users:',args.list)
     elif args.command=='add-option':
-        if not args.name.strip() or not VALID_LIST.fullmatch(args.list): parser.error('invalid name or list')
+        if not args.name.strip() or not VALID_LIST.fullmatch(args.list) or args.list in destination_reserved(): parser.error('invalid name or list')
         with db() as cx:
             row = cx.execute('SELECT id FROM groups WHERE name=?',(args.group,)).fetchone()
             if row: gid=row['id']
