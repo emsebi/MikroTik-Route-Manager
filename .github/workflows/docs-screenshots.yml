@@ -36,7 +36,7 @@ jobs:
               app.BASE=Path(directory)
               app.DB_FILE=app.BASE/'route-manager.sqlite3'
               app.init_db()
-              groups=[app.save_group('Iran',['DEMO_IRAN'],icon='🇮🇷'),app.save_group('England',['DEMO_UK'],icon='🇬🇧'),app.save_group('Germany',['DEMO_DE'],icon='🇩🇪')]
+              groups=[app.save_group('Demo Iran',['DEMO_IRAN'],icon='🇮🇷'),app.save_group('Demo England',['DEMO_UK'],icon='🇬🇧'),app.save_group('Demo Germany',['DEMO_DE'],icon='🇩🇪')]
               app.set_default_group(groups[0])
               app.save_user_groups('ppp:DemoUser',groups,groups[0])
               app.save_user_groups('hotspot:Guest01',[],groups[0])
@@ -62,7 +62,7 @@ jobs:
               with sync_playwright() as p:
                   browser=p.chromium.launch(args=['--no-sandbox'])
                   page=browser.new_page(viewport={'width':1200,'height':900},device_scale_factor=1)
-                  page.goto(url)
+                  page.goto(url+'/login')
                   expect(page.locator('form[action="/setup"]')).to_be_visible()
                   page.screenshot(path=str(target/'setup.png'),full_page=True)
                   page.locator('input[name=password]').fill('demo-only-password-12345')
