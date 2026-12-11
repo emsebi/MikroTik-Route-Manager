@@ -22,6 +22,7 @@ def networks(raw):
     return result
 
 def choose_router(rows, ip):
+    rows=[r for r in rows if r.get('mode','full')=='full']
     if len(rows)==1 and not rows[0]['cidrs']:
         return rows[0]['id']
     try:
@@ -38,7 +39,7 @@ def check_ranges(rows, rid, cidrs):
     if any(a.overlaps(b) for i,a in enumerate(new) for b in new[i+1:]):
         raise ValueError('Client ranges overlap')
     for row in rows:
-        if row['id']==rid:
+        if row['id']==rid or row.get('mode','full')!='full':
             continue
         if not row['cidrs']:
             raise ValueError('Set the existing router client ranges before adding another router')
@@ -57,12 +58,22 @@ def fetch_bytes(url):
 def canonical(value):
     return str(ipaddress.ip_network(value,strict=False))
 
-def prefixes(service, fetch=fetch_bytes):
+def parse_asns(raw):
+    parts=re.split(r'[,\s]+',raw.strip())
+    if not 1<=len(parts)<=16 or any(not re.fullmatch(r'(?:AS)?[0-9]{1,10}',p,re.I) for p in parts):
+        raise ValueError('Enter 1–16 ASN numbers, e.g. AS15169, AS36040')
+    nums=tuple(sorted({int(re.sub(r'^AS','',p,flags=re.I)) for p in parts}))
+    if any(not 1<=n<=4294967294 for n in nums):
+        raise ValueError('ASN out of range')
+    return nums
+
+def prefixes(service, fetch=fetch_bytes, catalog=None):
+    catalog=CATALOG if catalog is None else catalog
     if service=='telegram':
         values=fetch('https://core.telegram.org/resources/cidr.txt').decode().split()
     else:
         values=[]
-        for asn in CATALOG[service][1]:
+        for asn in catalog[service][1]:
             payload=json.loads(fetch('https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS'+str(asn)))
             if payload.get('status')!='ok':
                 raise ValueError('RIPEstat source unavailable')
@@ -76,10 +87,11 @@ def prefixes(service, fetch=fetch_bytes):
         raise ValueError('Empty or unexpected public IPv4 prefixes')
     return result
 
-def desired_lists(config, loader=prefixes):
+def desired_lists(config, loader=prefixes, catalog=None):
+    catalog=CATALOG if catalog is None else catalog
     desired=defaultdict(set)
     for service,name in config.items():
-        if service not in CATALOG or not LIST_RE.fullmatch(name):
+        if service not in catalog or not LIST_RE.fullmatch(name):
             raise ValueError('Invalid destination list configuration')
         values=loader(service)
         if not values:
@@ -87,11 +99,11 @@ def desired_lists(config, loader=prefixes):
         desired[name].update(values)
     return dict(desired)
 
-def sync(config, request, loader=prefixes):
+def sync(config, request, loader=prefixes, catalog=None):
     """Add and verify before removing stale owned static entries.
     Only configured lists are reconciled; disabling/renaming a list never deletes it.
     """
-    desired=desired_lists(config,loader)
+    desired=desired_lists(config,loader,catalog)
     if not desired:
         return {'added':0,'removed':0,'prefixes':0}
     def read():
