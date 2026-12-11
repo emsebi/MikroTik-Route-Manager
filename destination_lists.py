@@ -2,7 +2,6 @@
 import ipaddress
 import json
 import re
-import time
 import urllib.request
 from collections import defaultdict
 
@@ -106,17 +105,17 @@ def sync(config, request, loader=prefixes):
         except ValueError:
             return row.get('list'),None
     def owned(row):
-        return row.get('comment')==MARKER and str(row.get('dynamic','false')).lower() not in ('true','yes','1')
+        return row.get('comment')==MARKER and str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')
     old=read()
     wanted={(name,ip) for name,ips in desired.items() for ip in ips}
     # Dynamic entries are not persistent; do not assume they cover a desired prefix.
-    stable={key(row) for row in old if str(row.get('dynamic','false')).lower() not in ('true','yes','1')}
+    stable={key(row) for row in old if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     added=removed=0
     for name,ip in sorted(wanted-stable):
         request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':MARKER})
         added+=1
     verified=read()
-    stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1')}
+    stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(stable):
         raise RuntimeError('New prefixes not verified; previous entries retained')
     for row in verified:
