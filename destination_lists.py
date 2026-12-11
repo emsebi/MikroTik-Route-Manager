@@ -1,0 +1,126 @@
+"""Router-scoped storage and destination reconciliation for RouterOS 7."""
+import ipaddress
+import json
+import re
+import time
+import urllib.request
+from collections import defaultdict
+
+CATALOG = {
+    'telegram': ('Telegram', (), 'DST-TELEGRAM'),
+    'meta': ('WhatsApp / Meta', (32934,), 'DST-META'),
+    'google': ('YouTube / Google', (15169,36040), 'DST-GOOGLE'),
+    'tencent': ('WeChat / Tencent', (132203,45090), 'DST-TENCENT'),
+}
+MARKER = 'EMS-DST:v1'
+LIST_RE = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
+MAX_BYTES = 4_000_000
+
+def networks(raw):
+    result = tuple(ipaddress.ip_network(x, strict=True) for x in re.split(r'[,\s]+',raw.strip()) if x)
+    if not result or any(n.version != 4 or n.prefixlen == 0 for n in result):
+        raise ValueError('Enter non-overlapping IPv4 client CIDRs')
+    return result
+
+def choose_router(rows, ip):
+    if len(rows)==1 and not rows[0]['cidrs']:
+        return rows[0]['id']
+    try:
+        address=ipaddress.ip_address(ip)
+    except ValueError:
+        raise PermissionError('Client IP unavailable')
+    matches=[r['id'] for r in rows if r['cidrs'] and any(address in n for n in networks(r['cidrs']))]
+    if len(matches)!=1:
+        raise PermissionError('Client range is unknown or ambiguous')
+    return matches[0]
+
+def check_ranges(rows, rid, cidrs):
+    new=networks(cidrs)
+    if any(a.overlaps(b) for i,a in enumerate(new) for b in new[i+1:]):
+        raise ValueError('Client ranges overlap')
+    for row in rows:
+        if row['id']==rid:
+            continue
+        if not row['cidrs']:
+            raise ValueError('Set the existing router client ranges before adding another router')
+        if any(a.overlaps(b) for a in new for b in networks(row['cidrs'])):
+            raise ValueError('Client ranges overlap another router')
+    return ','.join(map(str,new))
+
+def fetch_bytes(url):
+    req=urllib.request.Request(url,headers={'User-Agent':'EMS-Route-Manager/1'})
+    with urllib.request.urlopen(req,timeout=15) as response:
+        raw=response.read(MAX_BYTES+1)
+    if len(raw)>MAX_BYTES:
+        raise ValueError('Prefix response too large')
+    return raw
+
+def canonical(value):
+    return str(ipaddress.ip_network(value,strict=False))
+
+def prefixes(service, fetch=fetch_bytes):
+    if service=='telegram':
+        values=fetch('https://core.telegram.org/resources/cidr.txt').decode().split()
+    else:
+        values=[]
+        for asn in CATALOG[service][1]:
+            payload=json.loads(fetch('https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS'+str(asn)))
+            if payload.get('status')!='ok':
+                raise ValueError('RIPEstat source unavailable')
+            rows=payload['data']['prefixes']
+            if not rows:
+                raise ValueError('Empty ASN prefix feed')
+            values.extend(x['prefix'] for x in rows)
+    parsed=[ipaddress.ip_network(x,strict=True) for x in values]
+    result={str(n) for n in parsed if n.version==4 and n.is_global and n.prefixlen>=8}
+    if not result or any(n.version==4 and (not n.is_global or n.prefixlen<8) for n in parsed):
+        raise ValueError('Empty or unexpected public IPv4 prefixes')
+    return result
+
+def desired_lists(config, loader=prefixes):
+    desired=defaultdict(set)
+    for service,name in config.items():
+        if service not in CATALOG or not LIST_RE.fullmatch(name):
+            raise ValueError('Invalid destination list configuration')
+        values=loader(service)
+        if not values:
+            raise ValueError('Empty prefix source; previous lists retained')
+        desired[name].update(values)
+    return dict(desired)
+
+def sync(config, request, loader=prefixes):
+    """Add and verify before removing stale owned static entries.
+    Only configured lists are reconciled; disabling/renaming a list never deletes it.
+    """
+    desired=desired_lists(config,loader)
+    if not desired:
+        return {'added':0,'removed':0,'prefixes':0}
+    def read():
+        rows=request('GET','ip/firewall/address-list')
+        if not isinstance(rows,list):
+            raise ValueError('Invalid RouterOS address list response')
+        return rows
+    def key(row):
+        try:
+            return row.get('list'),canonical(row.get('address',''))
+        except ValueError:
+            return row.get('list'),None
+    def owned(row):
+        return row.get('comment')==MARKER and str(row.get('dynamic','false')).lower() not in ('true','yes','1')
+    old=read()
+    wanted={(name,ip) for name,ips in desired.items() for ip in ips}
+    # Dynamic entries are not persistent; do not assume they cover a desired prefix.
+    stable={key(row) for row in old if str(row.get('dynamic','false')).lower() not in ('true','yes','1')}
+    added=removed=0
+    for name,ip in sorted(wanted-stable):
+        request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':MARKER})
+        added+=1
+    verified=read()
+    stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1')}
+    if not wanted.issubset(stable):
+        raise RuntimeError('New prefixes not verified; previous entries retained')
+    for row in verified:
+        if row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
+            request('DELETE','ip/firewall/address-list/'+row['.id'])
+            removed+=1
+    return {'added':added,'removed':removed,'prefixes':len(wanted)}
