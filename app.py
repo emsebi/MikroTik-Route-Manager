@@ -24,7 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,7 +77,7 @@ def admin_db():
 
 def routers():
     with admin_db() as cx:
-        return [dict(r) for r in cx.execute('SELECT * FROM router_registry ORDER BY id!="main",name')]
+        return [dict(r) for r in cx.execute('SELECT * FROM router_registry WHERE archived=0 ORDER BY id!="main",name')]
 
 def router_meta():
     return next(r for r in routers() if r['id']==ROUTER_ID.get())
@@ -120,6 +120,18 @@ def save_router_meta(name,cidrs,updates,new=False,mode='full'):
                 cx.execute('INSERT INTO router_registry(id,name,cidrs,mode) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cidrs=excluded.cidrs,mode=excluded.mode',(rid,name,cidrs,mode))
     return rid
 
+def archive_router(rid):
+    """Stop management, retain its private database and never modify the router."""
+    with REGISTRY_LOCK, router_scope(rid), ROUTER_LOCK:
+        rows=routers()
+        if rid not in {r['id'] for r in rows}:
+            raise ValueError('Router not found')
+        if len(rows)<=1:
+            raise ValueError('At least one registered router must remain')
+        with admin_db() as cx:
+            cx.execute('UPDATE router_registry SET archived=1 WHERE id=?',(rid,))
+        return next(r['id'] for r in rows if r['id']!=rid)
+
 def destination_catalog():
     catalog=dict(dst.CATALOG)
     catalog.update(json.loads(setting('custom_destinations','{}')))
@@ -152,16 +164,20 @@ def save_destinations(config,confirm=False):
             raise ValueError('Invalid service or list name')
         if set(config.values()) & {o['list_name'] for o in all_options()}:
             raise ValueError('Destination lists must be distinct from source profiles')
-        if any(config.get(k)!=v for k,v in destination_config().items()) and not confirm:
+        previous=destination_config()
+        if any(config.get(k)!=v for k,v in previous.items()) and not confirm:
             raise ValueError('Confirm changed or disabled service mappings')
         reserved=destination_reserved() | set(config.values())
-        save_settings(destination_config=json.dumps(config),destination_reserved=json.dumps(sorted(reserved)),destination_last='0')
+        save_settings(destination_config=json.dumps(config),destination_reserved=json.dumps(sorted(reserved)))
+        if previous!=config:
+            save_settings(destination_pending='1',destination_state='pending',destination_attempt='0')
 
 def sync_destinations():
     with ROUTER_LOCK:
         config=destination_config()
         if set(config.values()) & {o['list_name'] for o in all_options()}:
             raise ValueError('Destination/source profile collision')
+        save_settings(destination_attempt=str(int(time.time())),destination_state='running')
         try:
             catalog=destination_catalog()
             if any(k not in dst.CATALOG for k in config):
@@ -169,9 +185,9 @@ def sync_destinations():
             else:
                 result=dst.sync(config,router_request)
         except Exception:
-            save_settings(destination_status='Sync failed; previous managed prefixes retained where possible')
+            save_settings(destination_state='failed',destination_error='Sync failed; previous managed prefixes retained where possible')
             raise
-        save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())))
+        save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())),destination_pending='0',destination_state='success',destination_error='')
         return result
 
 FEED_LOCK=threading.RLock()
@@ -334,6 +350,8 @@ def init_db():
         ''')
         if 'mode' not in {r['name'] for r in cx.execute('PRAGMA table_info(router_registry)')}:
             cx.execute("ALTER TABLE router_registry ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'")
+        if 'archived' not in {r['name'] for r in cx.execute('PRAGMA table_info(router_registry)')}:
+            cx.execute("ALTER TABLE router_registry ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         # Forward-compatible schema migration: preserve all existing groups and user choices.
         group_columns = {r['name'] for r in cx.execute('PRAGMA table_info(groups)')}
         if 'icon' not in group_columns:
@@ -1142,7 +1160,17 @@ I18N_JS = "'use strict';\n/* EMS bilingual UI: never translate user-entered grou
 ADMIN_JS = r"""
 document.addEventListener('change',function(event){const field=event.target.closest('[data-backup-file]');if(!field||!field.files.length)return;const file=field.files[0];const target=document.getElementById('backup-json');if(!target)return;if(file.size>512000){target.value='';alert('Backup exceeds 512 KB');return;}const reader=new FileReader();reader.onload=()=>{target.value=String(reader.result);};reader.readAsText(file);});
 function showAdminTab(name){if(!document.querySelectorAll)return;const panels=[...document.querySelectorAll('[data-admin-panel]')];if(!panels.some(p=>p.dataset.adminPanel===name))name=panels[0]?.dataset.adminPanel||'online';for(const p of panels)p.hidden=p.dataset.adminPanel!==name;for(const b of document.querySelectorAll('[data-admin-tab]'))b.setAttribute('aria-selected',String(b.dataset.adminTab===name));try{sessionStorage.setItem('ems-admin-tab',name)}catch(e){}}
-let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports'].includes(location.hash)?location.hash.slice(1):sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
+let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports','#settings','#profiles','#online','#backup'].includes(location.hash)?location.hash.slice(1):sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
+function updateMappingConfirmation(){
+  const f=document.querySelector('form[action="/admin/destinations/save"]');if(!f)return;
+  const box=f.querySelector('[data-mapping-confirm]'),check=f.querySelector('[name="confirm_mapping"]');
+  if(!box||!check)return;
+  const changed=[...f.querySelectorAll('[data-saved-list]')].some(e=>e.dataset.savedList&&(!e.checked||f.elements['list_'+e.name.slice(7)].value.trim()!==e.dataset.savedList));
+  box.hidden=!changed;check.required=!!changed;if(!changed)check.checked=false;
+}
+document.addEventListener('input',updateMappingConfirmation);
+document.addEventListener('change',updateMappingConfirmation);
+document.addEventListener('DOMContentLoaded',updateMappingConfirmation);
 document.addEventListener('click', function(event) {
   const tab = event.target.closest('[data-admin-tab]');
   if(tab){showAdminTab(tab.dataset.adminTab);return;}
@@ -1488,19 +1516,18 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def request_scope(self, path, form=None):
         rows=routers()
-        if path.startswith('/admin/feeds/'):
-            # Global export configuration, independent of selected router.
-            return 'main' if not self.admin_name() else (form.get('router_id',['main'])[0] if form is not None and form.get('router_id',['main'])[0] in {r['id'] for r in rows} else 'main')
+        if path.startswith('/admin/feeds/') and not self.admin_name():
+            return 'main'
         if path.startswith('/admin'):
             if not self.admin_name():
                 return 'main'
             if form is None:
-                rid=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('router',['main'])[0]
+                rid=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('router',[rows[0]['id']])[0]
             else:
-                rid=form.get('router_id',['main' if len(rows)==1 else ''])[0]
+                rid=form.get('router_id',[rows[0]['id'] if len(rows)==1 else ''])[0]
             if rid not in {r['id'] for r in rows}:
                 raise PermissionError('Choose a valid router')
-            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and path not in ('/admin/router','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom'):
+            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith('/admin/feeds/') and path not in ('/admin/router','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom'):
                 raise PermissionError('Destination-only router')
             return rid
         if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
@@ -1598,12 +1625,13 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         path=urllib.parse.urlsplit(self.path).path
         try:
             values=self.read_form()
-            with router_scope(self.request_scope(path,values)), ROUTER_LOCK:
+            lifecycle=REGISTRY_LOCK if path in ('/admin/router','/admin/router/delete') else nullcontext()
+            with lifecycle, router_scope(self.request_scope(path,values)), ROUTER_LOCK:
                 if self.request_scope(path,values)!=ROUTER_ID.get():
                     raise PermissionError('Router selection changed')
                 return self.scoped_POST(values)
-        except (PermissionError, ValueError):
-            return self.send_html(render('<p>درخواست یا روتر معتبر نیست.</p>'),400)
+        except (PermissionError, ValueError) as exc:
+            return self.send_html(render('<p>درخواست یا روتر معتبر نیست.</p><p>'+escape(exc)+'</p><a href="/admin">بازگشت</a>'),400)
 
     def scoped_POST(self,values):
         path = urllib.parse.urlsplit(self.path).path
@@ -1752,7 +1780,13 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 rid=save_router_meta(value('router_name',meta['name']),value('cidrs',meta['cidrs']),updates,value('new_router')=='1',value('router_mode',meta['mode']))
                 with router_scope(rid):
                     audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
-                return self.redirect('/admin?router='+rid)
+                return self.redirect('/admin?router='+rid+'#settings')
+            elif path == '/admin/router/delete':
+                if value('confirm_delete')!='1':
+                    raise ValueError('Confirm removal of this router from management')
+                rid=ROUTER_ID.get()
+                next_router=archive_router(rid)
+                return self.redirect('/admin?router='+next_router+'#settings')
             elif path == '/admin/feeds/save':
                 config={key:value('feed_list_'+key).strip() for key in destination_catalog() if value('feed_enable_'+key)=='1'}
                 feed_save(value('feed_name').strip(),config,value('publish')=='1')
@@ -1773,6 +1807,9 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 if interval not in (6,12,24,48): raise ValueError('Invalid sync interval')
                 save_destinations(config,value('confirm_mapping')=='1')
                 save_settings(destination_interval=str(interval),destination_auto='1' if value('auto')=='1' else '0')
+                if value('sync_now')=='1':
+                    sync_destinations()
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
             elif path == '/admin/destinations/sync':
                 sync_destinations()
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
@@ -1843,7 +1880,14 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 return self.send_html(render('Not found'),404)
             self.redirect('/admin')
         except Exception as exc:
-            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="/admin">بازگشت</a></p></section>'),400)
+            back='/admin?router='+ROUTER_ID.get()
+            if path=='/admin/router' and values.get('new_router',['0'])[0]=='1':
+                back+='&new=1#settings'
+            elif path.startswith('/admin/destinations/'):
+                back+='#destinations'
+            elif path.startswith('/admin/router'):
+                back+='#settings'
+            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="'+escape(back)+'">بازگشت</a></p></section>'),400)
 
     def login_page(self, error=False):
         # Standalone, mobile-first login with no external resources.
@@ -2028,6 +2072,24 @@ a:hover{text-decoration:underline}
         groups = all_groups()
         body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
         selector='<section class="card"><h2>انتخاب روتر</h2><div class="profile-actions">'+''.join('<a class="pill" href="/admin?router='+r['id']+'">'+escape(r['name'])+(' ✓' if r['id']==meta['id'] else '')+'</a>' for r in routers())+'<a class="pill" href="/admin?router='+meta['id']+'&amp;new=1">+ افزودن روتر جدید</a></div><p class="muted">'+escape(meta['name'])+' · '+escape('Destination only' if meta['mode']=='destination' else meta['cidrs'] or 'Single router')+' · '+escape(testmsg)+'</p></section>'
+        management='<section class="card"><h2>Registered Routers / روترهای ثبت‌شده</h2><table><tr><th>Router</th><th>Endpoint</th><th>Mode / CIDR</th><th>Actions</th></tr>'
+        registered=routers()
+        for entry in registered:
+            with router_scope(entry['id']):
+                endpoint,api_port=get_router_config()
+                field=self.csrf_field()
+            link='/admin?router='+entry['id']
+            mode_label='Destination Only' if entry['mode']=='destination' else 'Full'
+            management+='<tr><td>'+escape(entry['name'])+(' ✓' if entry['id']==meta['id'] else '')+'</td><td dir="ltr">'+escape(endpoint)+':'+str(api_port)+'</td><td>'+escape(mode_label+' · '+(entry['cidrs'] or '—'))+'</td><td><a href="'+link+'#settings">ویرایش</a> '
+            if entry['mode']=='full':
+                management+='<a href="'+link+'#profiles">Profiles</a> '
+            management+='<a href="'+link+'#destinations">Destination Lists</a>'
+            if len(registered)>1:
+                management+='<form method="post" action="/admin/router/delete" class="subtle-form">'+field+'<label><input type="checkbox" name="confirm_delete" value="1" required> Remove from panel only</label><button class="danger-btn">حذف</button></form>'
+            management+='</td></tr>'
+        management+='</table><p class="muted">Removal stops management and retains local data; no RouterOS records are deleted. At least one router is retained.</p></section>'
+        if adding and any(r['mode']=='full' and not r['cidrs'] for r in registered):
+            management+='<section class="card"><p role="alert">برای افزودن روتر Full دوم، ابتدا رنج کاربران روتر Full موجود را در ویرایش آن ذخیره کنید. Destination Only به رنج نیاز ندارد.</p><p class="muted">Before adding another Full router, save the existing Full router client CIDRs. Destination Only does not need client ranges.</p></section>'
         hero = body+selector+'<section class="card"><p class="muted">برای جابه‌جایی IP کاربران یا ارسال مستقیم لیست مقصد، دسترسی REST روتر لازم است. برای تولید فایل ASN/CIDR و Fetch/Import هیچ IP، نام کاربری یا رمز روتر لازم نیست.</p></section>'
         body = f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
@@ -2131,6 +2193,7 @@ a:hover{text-decoration:underline}
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
         profiles += body
+        profiles='<section class="card"><h2>Router / روتر: <span data-i18n-ignore>'+escape(meta['name'])+'</span></h2><p class="muted">Profiles and user permissions are saved only for this selected router. / پروفایل‌ها و دسترسی کاربران فقط برای همین روتر ذخیره می‌شوند.</p></section>'+profiles
         if adding:
             host,port,router_user='','443',''
             tls_checked=True
@@ -2146,7 +2209,7 @@ a:hover{text-decoration:underline}
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
               <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
-              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label>
+              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if adding else ''}></label>
               <label>نام گروه REST API<input type="text" name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
               <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
               <label>IP مجاز پنل (CIDR)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
@@ -2163,7 +2226,7 @@ a:hover{text-decoration:underline}
             <p class="muted">در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.</p>
           </form>
         </details>'''
-        settings_panel = body+'<section class="card"><p class="muted">پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.</p><code>docker exec -it mikrotik-route-manager ems-list</code></section>'
+        settings_panel = management+body+'<section class="card"><p class="muted">پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.</p><code>docker exec -it mikrotik-route-manager ems-list</code></section>'
         body = f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
         user_sessions = {}
         for sess in sessions:
@@ -2212,21 +2275,35 @@ a:hover{text-decoration:underline}
         body += '</table></section>'
         audit_panel = body
         config=destination_config()
-        dest=f'<section class="card"><h2>Destination Lists</h2><p class="muted">IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.</p><form method="post" action="/admin/destinations/save">{csrf}'
+        dest=f'<section class="card"><h2>Destination Lists · <span data-i18n-ignore>{escape(meta["name"])}</span></h2><p class="muted">IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.</p><form method="post" action="/admin/destinations/save">{csrf}'
         for key,(label,asns,suggest) in destination_catalog().items():
             checked='checked' if key in config else ''
             source=', '.join('AS'+str(n) for n in asns) or 'Official CIDR'
-            dest+=f'<div class="permission-record"><label><input type="checkbox" name="enable_{key}" value="1" {checked}> {escape(label)} · {escape(source)}</label><input name="list_{key}" list="router-lists" value="{escape(config.get(key,suggest))}" maxlength="64" placeholder="DST-VPN"></div>'
+            dest+=f'<div class="permission-record"><label><input type="checkbox" name="enable_{key}" value="1" data-saved-list="{escape(config.get(key,""))}" {checked}> {escape(label)} · {escape(source)}</label><input name="list_{key}" list="router-lists" value="{escape(config.get(key,suggest))}" maxlength="64" placeholder="DST-VPN"></div>'
         interval=setting('destination_interval','24')
         auto='checked' if setting('destination_auto','0')=='1' else ''
         dest+='<datalist id="destination-lists">'+''.join('<option value="'+escape(n)+'">' for n in known_lists)+'</datalist>'
         dest=dest.replace('list="router-lists"','list="destination-lists"')
         dest+=f'<label><input type="checkbox" name="auto" value="1" {auto}> بروزرسانی خودکار</label><label>ساعت<select name="interval">'+''.join(f'<option value="{n}" {"selected" if str(n)==interval else ""}>{n}</option>' for n in (6,12,24,48))+'</select></label>'
-        dest+='<label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><button>ذخیره مقصدها</button></form>'
+        dest+='<div data-mapping-confirm hidden><label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><p class="muted">Only previously managed prefixes in still-active lists may be removed. Inactive lists and manual entries are retained.</p></div><div class="profile-actions"><button>ذخیره مقصدها</button><button name="sync_now" value="1">Save &amp; Sync Now / ذخیره و اعمال</button></div><p class="muted">Save stores settings only; Sync Now writes to the selected router.</p></form>'
         dest+=f'<details class="card"><summary>+ افزودن سرویس ASN دلخواه</summary><form method="post" action="/admin/destinations/custom">{csrf}<label>نام سرویس<input name="service_name" maxlength="70" required placeholder="Amazon / Ubuntu / Company"></label><label>ASN<input name="asns" required placeholder="AS12345, AS67890"></label><label>Address List<input name="address_list" list="destination-lists" required maxlength="64" placeholder="DST-COMPANY"></label><button>افزودن سرویس</button><p class="muted">سرویس جدید ابتدا غیرفعال است؛ سپس آن را تیک بزنید و ذخیره کنید.</p></form></details>'
         last=int(setting('destination_last','0'))
         stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(last)) if last else '—'
-        dest+=f'<p class="muted">آخرین Sync موفق: {escape(stamp)} · {escape(setting("destination_status","Not synced"))}</p><form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section>'
+        state=setting('destination_state','success' if last else 'pending')
+        status_labels={'success':'Success / موفق','failed':'Failed / ناموفق','pending':'Saved, not applied / ذخیره شده، اعمال نشده','running':'Running / در حال اجرا'}
+        attempt=int(setting('destination_attempt','0'))
+        attempted=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(attempt)) if attempt else '—'
+        dest+=f'<section class="card" id="destination-result"><h3>Sync Result / نتیجه همگام‌سازی</h3><p role="status">{escape(status_labels.get(state,state))}</p><p>Last attempt / آخرین تلاش: {escape(attempted)} · Last success / آخرین موفقیت: {escape(stamp)}</p>'
+        try:
+            result=json.loads(setting('destination_status','{}'))
+        except (ValueError,TypeError):
+            result={}
+        if last and isinstance(result,dict):
+            added=int(result.get('added',0));removed=int(result.get('removed',0));total=int(result.get('prefixes',0))
+            dest+=f'<table><tr><th>Added / اضافه</th><th>Removed / حذف</th><th>Unchanged / بدون تغییر</th><th>Desired total / مجموع</th></tr><tr><td>{added}</td><td>{removed}</td><td>{max(0,total-added)}</td><td>{total}</td></tr></table>'
+        if state=='failed':
+            dest+='<p role="alert">'+escape(setting('destination_error','Sync failed'))+'</p>'
+        dest+=f'<form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section></section>'
         tabs = [('online','کاربران آنلاین',online+users),('profiles','پروفایل‌ها',profiles),('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','بکاپ و رویدادها',backup_panel+audit_panel)]
         if meta['mode']=='destination':
             tabs=[('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','رویدادها',audit_panel)]
@@ -2254,10 +2331,12 @@ a:hover{text-decoration:underline}
 def sync_worker(rid,destinations=False):
     with router_scope(rid), ROUTER_LOCK:
         try:
+            if rid not in {r['id'] for r in routers()}: return
             if not setting('router_user') or not setting('router_pass'): return
             if destinations:
                 if setting('destination_auto','0')=='1' and destination_config():
-                    if time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600:
+                    due=setting('destination_pending','0')=='1' or time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600
+                    if due and time.time()-int(setting('destination_attempt','0'))>=300:
                         sync_destinations()
             elif router_meta()['mode']=='full':
                 reconcile_all()
