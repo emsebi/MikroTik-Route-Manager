@@ -104,11 +104,41 @@ jobs:
                           page.screenshot(path=str(target/(name+'-fa.png')),full_page=True)
                           page.locator('[data-set-lang=en]').first.click()
 
+                  # Browser fixture: never reveal the runner's real public IP in screenshots.
+                  egress={'ip':'203.0.113.10','failed':False,'count':0}
+                  def ip_probe(route):
+                      egress['count']+=1
+                      if egress['failed']:
+                          return route.abort()
+                      route.fulfill(status=200,content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=app.json.dumps({'ip':egress['ip']}))
+                  page.route('https://api.ipify.org/**',ip_probe)
                   page.goto(url+'/')
+                  expect(page.locator('[data-public-ip-value]')).to_have_text('203.0.113.10')
                   for lang in ('en','fa'):
                       page.locator('[data-set-lang="'+lang+'"]').first.click()
                       expect(page.locator('.profile-tile.is-active')).to_be_visible()
                       page.screenshot(path=str(target/('user-'+lang+'.png')),full_page=True)
+                  # Exercise a genuine profile POST and the redirect, not a forged success URL.
+                  egress['ip']='203.0.113.20'
+                  before=egress['count']
+                  page.locator('form.profile-form button').filter(has_text='Demo Germany').click()
+                  page.wait_for_url('**/?updated=1')
+                  expect(page.locator('.profile-tile.is-active')).to_contain_text('Demo Germany')
+                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.20')
+                  expect(page.locator('[data-public-ip-panel] [data-public-ip-value]')).to_have_text('203.0.113.20')
+                  expect(page.locator('[data-ip-refresh]')).to_be_enabled(timeout=20000)
+                  assert egress['count']>=before+3
+                  page.screenshot(path=str(target/'user-profile-changed-fa.png'),full_page=True)
+                  page.locator('[data-set-lang=en]').first.click()
+                  expect(page.locator('[data-ip-after-label]')).to_have_text('Public IPv4 after change')
+                  page.screenshot(path=str(target/'user-profile-changed-en.png'),full_page=True)
+                  egress['failed']=True
+                  page.locator('[data-ip-refresh]').click()
+                  expect(page.locator('[data-ip-status]')).to_contain_text('IP lookup unavailable')
+                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('—')
+                  egress.update(failed=False,ip='203.0.113.30')
+                  page.locator('[data-ip-refresh]').click()
+                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.30')
                   page.set_viewport_size({'width':390,'height':844})
                   page.screenshot(path=str(target/'user-mobile.png'),full_page=True)
                   browser.close()
@@ -125,6 +155,7 @@ jobs:
 
           ![User panel — English](docs/screenshots/current/user-en.png)
           ![User panel — Persian](docs/screenshots/current/user-fa.png)
+          ![Public IP after profile change](docs/screenshots/current/user-profile-changed-en.png)
           ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
           ![Profile management](docs/screenshots/current/admin-profiles.png)
           ![Destination Lists](docs/screenshots/current/admin-destinations.png)
@@ -142,6 +173,7 @@ jobs:
 
           ![پنل فارسی کاربر](docs/screenshots/current/user-fa.png)
           ![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
+          ![IP اینترنتی بعد از تغییر پروفایل](docs/screenshots/current/user-profile-changed-fa.png)
           ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online-fa.png)
           ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles-fa.png)
           ![لیست مقصدها](docs/screenshots/current/admin-destinations-fa.png)
