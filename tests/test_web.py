@@ -154,6 +154,23 @@ class WebTest(unittest.TestCase):
             self.assertEqual([r['id'] for r in app.routers()],['main'])
             self.assertTrue((app.BASE/('router-'+other+'.sqlite3')).exists())
 
+    def test_asn_library_and_custom_forms(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        fields={'csrf':csrf}
+        with mock.patch.object(app,'router_request',return_value=[]):
+            page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('ASN Library',page)
+            self.assertIn('AS13335',page)
+            page=self.post('/admin/destinations/library',{**fields,'library_key':'cloudflare','address_list':'DST-CF'})
+            key=next(k for k,v in app.destination_catalog().items() if v[0]=='Cloudflare')
+            self.assertIn('DST-CF',page)
+            self.assertNotIn(key,app.destination_config())
+            self.post('/admin/destinations/custom/edit',{**fields,'service_key':key,'service_name':'Custom CF','asns':'13335','address_list':'DST-CF2'})
+            self.assertEqual(app.destination_catalog()[key][0],'Custom CF')
+            self.post('/admin/destinations/custom/delete',{**fields,'service_key':key,'confirm_delete':'1'})
+            self.assertNotIn(key,app.destination_catalog())
+
     def test_export_http_lifecycle_and_feedback(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()

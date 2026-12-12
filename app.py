@@ -152,6 +152,44 @@ def add_custom_destination(label,asn_text,list_name):
         save_settings(custom_destinations=json.dumps(custom))
         return key
 
+def update_custom_destination(key,label,asn_text,list_name,confirm=False):
+    label=label.strip()
+    if not 1<=len(label)<=70 or not dst.LIST_RE.fullmatch(list_name):
+        raise ValueError('Invalid service name or Address List')
+    asns=dst.parse_asns(asn_text)
+    with ROUTER_LOCK:
+        custom=json.loads(setting('custom_destinations','{}'))
+        if key not in custom: raise ValueError('Unknown custom service')
+        if any(k!=key and label.casefold()==v[0].casefold() for k,v in destination_catalog().items()):
+            raise ValueError('Service name already exists')
+        config=destination_config()
+        # The edit form controls the default list, not an already enabled mapping.
+        previous=custom[key]
+        changed=tuple(previous[1])!=asns
+        if key in config and changed and not confirm:
+            raise ValueError('Confirm ASN change for the enabled service')
+        custom[key]=[label,asns,list_name]
+        updates={'custom_destinations':json.dumps(custom)}
+        if key in config and changed:
+            updates.update(destination_pending='1',destination_state='pending',destination_attempt='0')
+        save_settings(**updates)
+
+def delete_custom_destination(key):
+    with ROUTER_LOCK:
+        custom=json.loads(setting('custom_destinations','{}'))
+        if key not in custom: raise ValueError('Unknown custom service')
+        config=destination_config()
+        if key in config:
+            raise ValueError('Uncheck the service and save destinations before deleting it')
+        del custom[key]
+        save_settings(custom_destinations=json.dumps(custom))
+
+def add_library_destination(key,list_name=''):
+    if key not in dst.ASN_LIBRARY:
+        raise ValueError('Choose an ASN library entry')
+    label,asns,suggest=dst.ASN_LIBRARY[key]
+    return add_custom_destination(label,','.join(map(str,asns)),list_name or suggest)
+
 def destination_config():
     return json.loads(setting('destination_config','{}'))
 
@@ -1209,6 +1247,11 @@ let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports','#s
 window.addEventListener?.('hashchange',()=>{const name=location.hash.slice(1);if(['destinations','exports','settings','profiles','online','backup'].includes(name))showAdminTab(name);});
 document.addEventListener('submit',event=>{
   const form=event.target;
+  if(form.matches('[data-asn-delete]')){
+    const name=form.dataset.asnDelete,en=document.documentElement.lang==='en';
+    if(!window.confirm(en?'Remove the saved service '+name+'? RouterOS records and existing file feeds are unchanged.':'تعریف سرویس '+name+' حذف شود؟ رکوردهای روتر و فایل‌های خروجی قبلی تغییر نمی‌کنند.')){event.preventDefault();return;}
+    form.elements.confirm_delete.value='1';return;
+  }
   if(form.matches('[data-feed-delete]')){
     const name=form.dataset.feedDelete;
     const en=document.documentElement.lang==='en';
@@ -1234,6 +1277,18 @@ function updateMappingConfirmation(){
   const changed=[...f.querySelectorAll('[data-saved-list]')].some(e=>e.dataset.savedList&&(!e.checked||f.elements['list_'+e.name.slice(7)].value.trim()!==e.dataset.savedList));
   box.hidden=!changed;check.required=!!changed;if(!changed)check.checked=false;
 }
+document.addEventListener('input',event=>{
+  if(!event.target.matches('[data-asn-search]'))return;
+  const query=event.target.value.trim().toLowerCase();
+  const select=event.target.form.elements.library_key;
+  for(const opt of select.options){if(opt.value)opt.hidden=!opt.textContent.toLowerCase().includes(query);}
+  if(select.selectedOptions[0]?.hidden)select.value='';
+});
+document.addEventListener('change',event=>{
+  if(!event.target.matches('[name="library_key"]'))return;
+  const opt=event.target.selectedOptions[0];
+  event.target.form.elements.address_list.value=opt?.dataset.list||'';
+});
 document.addEventListener('input',updateMappingConfirmation);
 document.addEventListener('change',updateMappingConfirmation);
 document.addEventListener('DOMContentLoaded',updateMappingConfirmation);
@@ -1602,7 +1657,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 rid=form.get('router_id',[rows[0]['id'] if len(rows)==1 else ''])[0]
             if rid not in {r['id'] for r in rows}:
                 raise PermissionError('Choose a valid router')
-            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith('/admin/feeds/') and path not in ('/admin/router','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom'):
+            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith('/admin/feeds/') and path not in ('/admin/router','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom','/admin/destinations/custom/edit','/admin/destinations/custom/delete','/admin/destinations/library'):
                 raise PermissionError('Destination-only router')
             return rid
         if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
@@ -1895,6 +1950,16 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 if value('confirm_delete')!='1': raise ValueError('Confirm file deletion')
                 feed_disable(value('feed_name'),delete=True)
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/destinations/library':
+                add_library_destination(value('library_key'),value('address_list').strip())
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
+            elif path == '/admin/destinations/custom/edit':
+                update_custom_destination(value('service_key'),value('service_name'),value('asns'),value('address_list').strip(),value('confirm_asn')=='1')
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
+            elif path == '/admin/destinations/custom/delete':
+                if value('confirm_delete')!='1': raise ValueError('Confirm custom service removal')
+                delete_custom_destination(value('service_key'))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
             elif path == '/admin/destinations/custom':
                 add_custom_destination(value('service_name'),value('asns'),value('address_list').strip())
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
@@ -2387,6 +2452,28 @@ a:hover{text-decoration:underline}
         dest+=f'<label><input type="checkbox" name="auto" value="1" {auto}> بروزرسانی خودکار</label><label>ساعت<select name="interval">'+''.join(f'<option value="{n}" {"selected" if str(n)==interval else ""}>{n}</option>' for n in (6,12,24,48))+'</select></label>'
         dest+='<div data-mapping-confirm hidden><label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><p class="muted">Only previously managed prefixes in still-active lists may be removed. Inactive lists and manual entries are retained.</p></div><div class="profile-actions"><button>ذخیره مقصدها</button><button name="sync_now" value="1">Save &amp; Sync Now / ذخیره و اعمال</button></div><p class="muted">Save stores settings only; Sync Now writes to the selected router.</p></form>'
         dest+=f'<details class="card"><summary>+ افزودن سرویس ASN دلخواه</summary><form method="post" action="/admin/destinations/custom">{csrf}<label>نام سرویس<input name="service_name" maxlength="70" required placeholder="Amazon / Ubuntu / Company"></label><label>ASN<input name="asns" required placeholder="AS12345, AS67890"></label><label>Address List<input name="address_list" list="destination-lists" required maxlength="64" placeholder="DST-COMPANY"></label><button>افزودن سرویس</button><p class="muted">سرویس جدید ابتدا غیرفعال است؛ سپس آن را تیک بزنید و ذخیره کنید.</p></form></details>'
+        library=f'<details class="card" id="asn-library"><summary>ASN Library / بانک ASN</summary><p class="muted">Selected common networks; not an exhaustive application inventory. / شبکه‌های مهم منتخب، نه تمام IPهای هر برنامه.</p><form method="post" action="/admin/destinations/library">{csrf}<label>Search / جست‌وجو<input data-asn-search type="search" placeholder="Cloudflare, Microsoft, AS13335"></label><label>Service<select name="library_key" required><option value="">انتخاب سرویس / Select a service</option>'
+        existing={v[0].casefold() for v in destination_catalog().values()}
+        for key,(label,asns,suggest) in dst.ASN_LIBRARY.items():
+            source=', '.join('AS'+str(n) for n in asns)
+            if label.casefold() not in existing:
+                library+=f'<option value="{escape(key)}" data-list="{escape(suggest)}">{escape(label)} · {escape(source)}</option>'
+        library+='</select></label><label>Address List<input name="address_list" list="destination-lists" maxlength="64" placeholder="Default suggested list"></label><button>افزودن سرویس</button></form><p><a href="https://stat.ripe.net/" target="_blank" rel="noopener noreferrer">RIPEstat — ASN lookup</a></p><p class="muted">برای ASNهای دیگر از RIPEstat جست‌وجو و در فرم سرویس دلخواه ثبت کنید. سرویس جدید تا زمان انتخاب و ذخیره فعال نیست.</p></details>'
+        dest+=library
+        custom=json.loads(setting('custom_destinations','{}'))
+        if custom:
+            dest+='<section class="card"><h3>Custom services / سرویس‌های سفارشی</h3><p class="muted">برای حذف سرویس فعال، ابتدا تیک آن را بردارید و مقصدها را ذخیره کنید. حذف تعریف، رکوردهای دستی و فایل‌های قبلی را تغییر نمی‌دهد.</p>'
+            for key,(label,asns,suggest) in custom.items():
+                source=', '.join('AS'+str(n) for n in asns)
+                active=key in config
+                dest+=f'<details class="permission-record"><summary><span data-i18n-ignore>{escape(label)}</span> · {escape(source)} · {"Active / فعال" if active else "Inactive / غیرفعال"}</summary><form method="post" action="/admin/destinations/custom/edit">{csrf}<input type="hidden" name="service_key" value="{escape(key)}"><label>نام سرویس<input name="service_name" maxlength="70" required value="{escape(label)}"></label><label>ASN<input name="asns" required value="{escape(source)}"></label><label>Default Address List<input name="address_list" list="destination-lists" maxlength="64" required value="{escape(suggest)}"></label>'
+                if active:
+                    dest+='<label><input type="checkbox" name="confirm_asn" value="1"> تأیید تغییر ASN سرویس فعال در Sync بعدی / Confirm ASN change on next sync</label><p class="muted">Active mapping is changed in Destination Lists above.</p>'
+                dest+='<button class="router-action">ذخیره تغییرات</button></form>'
+                if not active:
+                    dest+=f'<form method="post" action="/admin/destinations/custom/delete" data-asn-delete="{escape(label)}">{csrf}<input type="hidden" name="service_key" value="{escape(key)}"><input type="hidden" name="confirm_delete" value="0"><button class="router-action danger-btn">حذف</button></form>'
+                dest+='</details>'
+            dest+='</section>'
         last=int(setting('destination_last','0'))
         stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(last)) if last else '—'
         state=setting('destination_state','success' if last else 'pending')
