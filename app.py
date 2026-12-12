@@ -1117,6 +1117,8 @@ EMS_THEME_CSS = "\n.lang-switch {\n  direction:ltr; display:inline-flex;gap:2px;
 
 EMS_LOGIN_THEME_CSS = "\n.login-language {display:flex;width:max-content;margin:0 auto 12px;gap:2px;padding:3px;\n background:rgba(73,89,139,.25);border:1px solid rgba(164,185,244,.22);\n border-radius:999px;direction:ltr;}\n.login-language button {width:auto!important;height:auto!important;margin:0!important;\n min-width:42px;padding:5px 11px!important;border:0!important;border-radius:999px!important;\n background:transparent!important;box-shadow:none!important;color:#adb9d0!important;\n font:700 11px/1.5 Tahoma,Arial,sans-serif!important;}\n.login-language button[aria-pressed=\"true\"] {\n background:linear-gradient(115deg,#317de4,#845dea)!important;color:#fff!important;\n}\n" + "\n:root { color-scheme: dark; color: #f1f5ff; background: #080b13; }\nbody {\n  color: #edf2ff;\n  background:\n    radial-gradient(ellipse at 8% 0%,rgba(76,87,222,.28),transparent 44%),\n    radial-gradient(ellipse at 90% 100%,rgba(67,126,235,.15),transparent 52%),\n    linear-gradient(155deg,#080b13,#121526 65%,#080b13);\n}\n.logo { background: linear-gradient(135deg,#3c85ec,#845ee7);box-shadow:0 9px 28px rgba(78,111,235,.25); }\n.brand-name { color:#f0f4ff; }\n.card {\n  background: linear-gradient(150deg,rgba(33,40,64,.97),rgba(16,20,35,.98));\n  border:1px solid rgba(157,178,235,.19);\n  box-shadow:0 24px 75px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.045);\n}\n.eyebrow { color:#94b8ff; }\nh1 { color:#f4f6ff; }\n.intro,.caption,.footer { color:#aab6d0; }\nlabel { color:#dbe4fa; }\ninput { background:rgba(7,13,27,.85); color:#f4f7ff;border-color:rgba(148,175,231,.28); }\ninput:focus { border-color:#87a9ff;box-shadow:0 0 0 3px rgba(91,135,237,.19); }\ninput::placeholder { color:#8593af; }\nbutton { background:linear-gradient(112deg,#337ee4,#7d59e4);box-shadow:0 9px 27px rgba(67,96,224,.19); }\nbutton:hover { background:linear-gradient(112deg,#4b93f7,#916df4); }\n.error { background:rgba(162,49,72,.18);color:#ffc0cb;border-color:rgba(223,96,122,.3); }\n.footer { border-color:rgba(150,172,220,.15); }\na { color:#a2c4ff; }\na:hover { color:#d5c5ff; }\n"
 
+# Independent HTTPS IPv4 sources. The caller's browser, not this server, probes them.
+PUBLIC_IP_SOURCES = ('https://api.ipify.org','https://ipv4.icanhazip.com','https://4.ident.me','https://api-ipv4.ip.sb')
 PUBLIC_IP_JS = r"""'use strict';
 (() => {
   const panel=document.querySelector('[data-public-ip-panel]');
@@ -1124,8 +1126,15 @@ PUBLIC_IP_JS = r"""'use strict';
   const values=[...document.querySelectorAll('[data-public-ip-value]')];
   const status=panel.querySelector('[data-ip-status]');
   const refresh=panel.querySelector('[data-ip-refresh]');
-  let generation=0, controller=null, last='', phase='checking', stamp='';
+  const sources=[
+    {name:'ipify',url:'https://api.ipify.org/?format=json',json:true},
+    {name:'icanhazip',url:'https://ipv4.icanhazip.com/'},
+    {name:'ident.me',url:'https://4.ident.me/'},
+    {name:'IP.SB',url:'https://api-ipv4.ip.sb/ip'}
+  ];
+  let generation=0, controllers=new Set(), last='', phase='checking', stamp='', provider='';
   const en=()=>document.documentElement.lang==='en';
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   function paint(){
     const label=(fa,eng)=>en()?eng:fa;
     for(const node of values)node.textContent=last||'—';
@@ -1133,41 +1142,75 @@ PUBLIC_IP_JS = r"""'use strict';
     for(const node of document.querySelectorAll('[data-ip-label]'))node.textContent=label('IP اینترنتی (IPv4)','Public IPv4');
     for(const node of document.querySelectorAll('[data-ip-after-label]'))node.textContent=label('IP اینترنتی پس از تغییر','Public IPv4 after change');
     refresh.textContent=label('بررسی مجدد','Refresh IP');
-    refresh.disabled=phase==='checking';
-    status.textContent=phase==='checking'?label('در حال بررسی IP خروجی…','Checking egress IP…'):
+    const verified=label('آخرین بررسی موفق: ','Last successful check: ')+stamp+' · '+provider;
+    status.textContent=phase==='checking'?(last?verified+' · '+label('در حال بررسی دوباره…','Rechecking…'):label('در حال بررسی IP خروجی…','Checking egress IP…')):
       phase==='failed'?label('دریافت IP ممکن نیست؛ دوباره تلاش کنید.','IP lookup unavailable; retry.'):
-      label('آخرین بررسی موفق: ','Last successful check: ')+stamp;
+      phase==='stale'?verified+' · '+label('بررسی مجدد ناموفق بود','Latest recheck failed'):verified;
+    panel.dataset.ipSource=provider;
   }
-  async function probe(){
-    const own=new AbortController();controller=own;
-    const timeout=setTimeout(()=>own.abort(),5000);
+  function validIPv4(ip){
+    if(typeof ip!=='string'||!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(ip))return false;
+    const [a,b,c,d]=ip.split('.').map(Number);
+    return [a,b,c,d].every(x=>x<=255)&&a>0&&a<224&&a!==10&&a!==127&&a!==169&&
+      !(a===172&&b>=16&&b<=31)&&!(a===192&&b===168)&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19));
+  }
+  function cancel(){
+    for(const controller of controllers)controller.abort();
+    controllers.clear();
+  }
+  async function probe(source,controller){
+    const timeout=setTimeout(()=>controller.abort(),4500);
     try{
-      const response=await fetch('https://api.ipify.org/?format=json&_='+Date.now(),{
-        mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:own.signal});
+      const response=await fetch(source.url+(source.url.includes('?')?'&':'?')+'_='+Date.now(),{
+        mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal});
       if(!response.ok)throw Error('lookup failed');
-      const data=await response.json(),ip=data.ip;
-      if(typeof ip!=='string'||!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)||ip.split('.').some(x=>Number(x)>255))throw Error('invalid IPv4');
-      return ip;
+      const raw=await response.text();
+      if(raw.length>1024)throw Error('unexpected response');
+      const ip=source.json?JSON.parse(raw).ip:raw.trim();
+      if(!validIPv4(ip))throw Error('invalid IPv4');
+      return {ip,source:source.name};
     }finally{clearTimeout(timeout);}
+  }
+  async function round(token,preferred){
+    // Prefer the last successful source for a consistent destination, but
+    // launch alternatives after a short stagger instead of serial timeouts.
+    const ordered=[...sources].sort((a,b)=>Number(b.name===preferred)-Number(a.name===preferred));
+    const local=new Set();
+    let settled=false;
+    try{
+      return await Promise.any(ordered.map(async (source,index)=>{
+        if(index)await sleep(index*350);
+        if(settled||token!==generation)throw Error('cancelled');
+        const controller=new AbortController();
+        local.add(controller);controllers.add(controller);
+        try{return await probe(source,controller);}
+        finally{local.delete(controller);controllers.delete(controller);}
+      }));
+    }finally{
+      settled=true;
+      for(const controller of local)controller.abort();
+    }
   }
   async function check(afterChange=false){
     const token=++generation;
-    if(controller)controller.abort();
-    last='';stamp='';phase='checking';paint();
-    // A changed profile does not guarantee a changed public IP. Recheck
-    // after a brief settling period; never substitute the server IP.
-    const delays=afterChange?[500,2500,5000]:[0];
+    cancel();
+    const preferred=provider;
+    last='';stamp='';provider='';phase='checking';paint();
+    let latestOK=false;
+    const delays=afterChange?[400,1800,3500]:[0,1200,2500];
     for(const delay of delays){
-      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      if(delay)await sleep(delay);
       if(token!==generation)return;
       try{
-        const ip=await probe();
+        const result=await round(token,provider||preferred);
         if(token!==generation)return;
-        last=ip;stamp=new Date().toLocaleTimeString();paint();
-      }catch(e){if(token!==generation)return;}
+        last=result.ip;provider=result.source;stamp=new Date().toLocaleTimeString();latestOK=true;
+        paint();
+        if(!afterChange)break;
+      }catch(e){if(token!==generation)return;latestOK=false;}
     }
     if(token!==generation)return;
-    phase=last?'ready':'failed';paint();
+    phase=last?(latestOK?'ready':'stale'):'failed';paint();
   }
   refresh.addEventListener('click',()=>check(false));
   new MutationObserver(paint).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
@@ -1552,7 +1595,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         csp="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         if public_ip:
-            csp+="; connect-src https://api.ipify.org"
+            csp+="; connect-src "+" ".join(PUBLIC_IP_SOURCES)
         self.send_header('Content-Security-Policy',csp)
         if cookies:
             self.send_header('Set-Cookie',cookies)
