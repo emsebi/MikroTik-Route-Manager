@@ -105,7 +105,7 @@ def sync(config, request, loader=prefixes, catalog=None):
     """
     desired=desired_lists(config,loader,catalog)
     if not desired:
-        return {'added':0,'removed':0,'prefixes':0}
+        return {'added':0,'removed':0,'prefixes':0,'lists':{}}
     def read():
         rows=request('GET','ip/firewall/address-list')
         if not isinstance(rows,list):
@@ -123,9 +123,11 @@ def sync(config, request, loader=prefixes, catalog=None):
     # Dynamic entries are not persistent; do not assume they cover a desired prefix.
     stable={key(row) for row in old if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     added=removed=0
+    stats={name:{'added':0,'removed':0,'prefixes':len(ips)} for name,ips in desired.items()}
     for name,ip in sorted(wanted-stable):
         request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':MARKER})
         added+=1
+        stats[name]['added']+=1
     verified=read()
     stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(stable):
@@ -134,4 +136,9 @@ def sync(config, request, loader=prefixes, catalog=None):
         if row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
             request('DELETE','ip/firewall/address-list/'+row['.id'])
             removed+=1
-    return {'added':added,'removed':removed,'prefixes':len(wanted)}
+            stats[row['list']]['removed']+=1
+    final=read()
+    final_stable={key(row) for row in final if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
+    if not wanted.issubset(final_stable) or any(row.get('list') in desired and owned(row) and key(row) not in wanted for row in final):
+        raise RuntimeError('Final Address List verification failed')
+    return {'added':added,'removed':removed,'prefixes':len(wanted),'lists':stats}
