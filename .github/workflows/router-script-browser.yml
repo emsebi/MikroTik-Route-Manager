@@ -64,6 +64,25 @@ jobs:
               page.locator('[data-admin-tab="settings"]').click()
               page.locator('[data-router-section="settings"]').click()
               expect(page.locator('#router-connection-form')).to_be_visible()
+              # Seed two isolated routers in the disposable container, without real REST calls.
+              import subprocess
+              subprocess.run(['docker','exec','route-browser','python','-c',
+                  "import app; app.save_router_meta('Lab A','10.20.1.0/24',{'router_host':'192.0.2.10','router_port':'443','router_user':'','router_pass':''}); rid=app.save_router_meta('Lab B','10.20.2.0/24',{'router_host':'192.0.2.11','router_port':'443','router_user':'','router_pass':'test-only'},True); app.save_group('A-only',['SRC-A']); exec(\"with app.router_scope(rid):\\n app.save_settings(router_pass=''); app.save_group('B-only',['SRC-B'])\")"],check=True)
+              page.reload()
+              page.locator('[data-admin-tab="settings"]').click()
+              page.locator('tr').filter(has_text='Lab B').locator('[data-router-section="profiles"]').click()
+              expect(page.locator('#profiles-router-title')).to_contain_text('Lab B')
+              expect(page.locator('[data-admin-panel="profiles"]')).to_contain_text('B-only')
+              expect(page.locator('[data-admin-panel="profiles"]')).not_to_contain_text('A-only')
+              page.locator('[data-admin-tab="settings"]').click()
+              delete=page.locator('form[data-router-delete="Lab A"] button')
+              page.once('dialog',lambda d:d.dismiss())
+              delete.click()
+              expect(delete).to_be_visible()
+              page.once('dialog',lambda d:d.accept())
+              delete.click()
+              expect(page.locator('[data-current-router]')).to_contain_text('Lab B')
+              expect(page.locator('[data-current-router]')).not_to_contain_text('Lab A')
               assert not errors, errors
               print('Both languages: prefill, validation, generation, clipboard and tabs passed.')
               browser.close()
