@@ -101,6 +101,41 @@ class RouterIsolationTest(unittest.TestCase):
         for value in ('AS0','4294967296','ASx','https://example.com'):
             with self.assertRaises(ValueError):
                 dst.parse_asns(value)
+    def test_archive_is_scoped_and_retains_primary_database(self):
+        app.save_router_meta('First','10.10.1.0/24',self.config('192.0.2.1'))
+        other=app.save_router_meta('Second','10.10.2.0/24',self.config('192.0.2.2'),True)
+        app.save_group('Retained',['SRC-FIRST'])
+        self.assertEqual(app.archive_router('main'),other)
+        self.assertEqual([r['id'] for r in app.routers()],[other])
+        self.assertIn('Retained',[g['name'] for g in app.all_groups()])
+        self.assertEqual(app.select_router('10.10.2.10'),other)
+        with self.assertRaises(PermissionError):
+            app.select_router('10.10.1.10')
+        with self.assertRaises(ValueError):
+            app.archive_router(other)
+        app.init_db()
+        self.assertEqual([r['id'] for r in app.routers()],[other])
+
+    def test_pending_and_success_stats_are_preserved(self):
+        app.save_destinations({'meta':'DST'})
+        self.assertEqual(app.setting('destination_state'),'pending')
+        fake=FakeRouter()
+        with patch.object(app,'router_request',side_effect=fake), patch.object(dst,'sync',side_effect=lambda config,req:dst_sync(config,req)):
+            result=app.sync_destinations()
+            self.assertEqual(result['added'],1)
+        stamp=app.setting('destination_last')
+        self.assertEqual(app.setting('destination_state'),'success')
+        app.save_destinations({'meta':'DST','telegram':'DST'})
+        self.assertEqual(app.setting('destination_state'),'pending')
+        self.assertEqual(app.setting('destination_last'),stamp)
+        with self.assertRaises(ValueError):
+            app.save_destinations({'telegram':'DST'})
+        with patch.object(dst,'sync',side_effect=RuntimeError('test failure')):
+            with self.assertRaises(RuntimeError):
+                app.sync_destinations()
+        self.assertEqual(app.setting('destination_state'),'failed')
+        self.assertEqual(app.setting('destination_last'),stamp)
+
     def test_isolation_and_legacy_preservation(self):
         app.save_group('Existing',['SOURCE-A'])
         app.save_router_meta('First','10.10.1.0/24',self.config('192.0.2.1'))
