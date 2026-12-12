@@ -11,6 +11,26 @@ CATALOG = {
     'google': ('YouTube / Google', (15169,36040), 'DST-GOOGLE'),
     'tencent': ('WeChat / Tencent', (132203,45090), 'DST-TENCENT'),
 }
+# Representative public ASNs, not exhaustive service inventories.
+# Verify holders and announcements in RIPEstat before enabling.
+ASN_LIBRARY = {
+    'cloudflare': ('Cloudflare', (13335,), 'DST-CLOUDFLARE'),
+    'microsoft': ('Microsoft / Azure', (8075,), 'DST-MICROSOFT'),
+    'aws': ('Amazon / AWS', (16509,14618), 'DST-AWS'),
+    'github': ('GitHub', (36459,), 'DST-GITHUB'),
+    'apple': ('Apple', (714,), 'DST-APPLE'),
+    'netflix': ('Netflix', (2906,), 'DST-NETFLIX'),
+    'x': ('X / Twitter', (13414,), 'DST-X'),
+    'dropbox': ('Dropbox', (19679,), 'DST-DROPBOX'),
+    'digitalocean': ('DigitalOcean', (14061,), 'DST-DIGITALOCEAN'),
+    'akamai': ('Akamai', (20940,63949), 'DST-AKAMAI'),
+    'fastly': ('Fastly', (54113,), 'DST-FASTLY'),
+    'oracle': ('Oracle Cloud', (31898,), 'DST-ORACLE'),
+    'hetzner': ('Hetzner', (24940,), 'DST-HETZNER'),
+    'ovh': ('OVHcloud', (16276,), 'DST-OVH'),
+    'vultr': ('Vultr', (20473,), 'DST-VULTR'),
+    'alibaba': ('Alibaba Cloud', (45102,), 'DST-ALIBABA'),
+}
 MARKER = 'EMS-DST:v1'
 LIST_RE = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
 MAX_BYTES = 4_000_000
