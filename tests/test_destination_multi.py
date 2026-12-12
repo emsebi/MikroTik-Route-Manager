@@ -101,6 +101,29 @@ class RouterIsolationTest(unittest.TestCase):
         for value in ('AS0','4294967296','ASx','https://example.com'):
             with self.assertRaises(ValueError):
                 dst.parse_asns(value)
+    def test_library_and_custom_service_lifecycle(self):
+        with patch.object(app,'router_request',side_effect=AssertionError('Must not contact router')):
+            key=app.add_library_destination('cloudflare')
+            self.assertEqual(tuple(app.destination_catalog()[key][1]),(13335,))
+            self.assertEqual(app.destination_config(),{})
+            with self.assertRaises(ValueError):
+                app.add_library_destination('cloudflare')
+            app.save_destinations({key:'DST-CLOUDFLARE'})
+            with self.assertRaises(ValueError):
+                app.delete_custom_destination(key)
+            with self.assertRaises(ValueError):
+                app.update_custom_destination(key,'Cloudflare edited','13335,8075','DST-NEW')
+            app.update_custom_destination(key,'Cloudflare edited','13335,8075','DST-NEW',True)
+            self.assertEqual(app.destination_config(),{key:'DST-CLOUDFLARE'})
+            self.assertEqual(app.setting('destination_state'),'pending')
+            app.feed_save('snapshot',{key:'DST-FILE'},True)
+            app.save_destinations({},True)
+            app.delete_custom_destination(key)
+            self.assertNotIn(key,app.destination_catalog())
+            self.assertIn('DST-CLOUDFLARE',app.destination_reserved())
+            self.assertIn('Cloudflare edited',app.feed_rows()[0]['config'])
+            with self.assertRaises(ValueError):
+                app.delete_custom_destination('meta')
     def test_archive_is_scoped_and_retains_primary_database(self):
         app.save_router_meta('First','10.10.1.0/24',self.config('192.0.2.1'))
         other=app.save_router_meta('Second','10.10.2.0/24',self.config('192.0.2.2'),True)
