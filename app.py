@@ -1129,6 +1129,7 @@ PUBLIC_IP_JS = r"""'use strict';
   function paint(){
     const label=(fa,eng)=>en()?eng:fa;
     for(const node of values)node.textContent=last||'—';
+    for(const node of document.querySelectorAll('[data-ip-internal-label]'))node.textContent=label('IP داخلی','Internal IP');
     for(const node of document.querySelectorAll('[data-ip-label]'))node.textContent=label('IP اینترنتی (IPv4)','Public IPv4');
     for(const node of document.querySelectorAll('[data-ip-after-label]'))node.textContent=label('IP اینترنتی پس از تغییر','Public IPv4 after change');
     refresh.textContent=label('بررسی مجدد','Refresh IP');
@@ -2237,7 +2238,7 @@ a:hover{text-decoration:underline}
             '<div><p class="eyebrow">مسیر اینترنت</p><h1>انتخاب مسیر</h1>'
             '<div class="user-meta"><span>کاربر: <strong>' + escape(own[0]['name']) + '</strong></span>'
             '<span>' + escape(own[0]['kind']) + '</span>'
-            '<span><span data-i18n-ignore>IP LAN</span> <code dir="ltr">' + escape(ip) + '</code></span></div>'
+            '<span><span data-ip-internal-label data-i18n-ignore>IP داخلی</span> <code dir="ltr">' + escape(ip) + '</code></span></div>'
             '<div class="user-meta" data-public-ip-panel="'+('updated' if changed else 'initial')+'">'
             '<span><span data-ip-label data-i18n-ignore>IP اینترنتی (IPv4)</span>: <code dir="ltr" data-public-ip-value data-i18n-ignore>—</code></span>'
             '<button type="button" class="secondary ip-refresh" data-ip-refresh data-i18n-ignore>بررسی مجدد</button>'
