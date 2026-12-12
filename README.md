@@ -1,140 +1,73 @@
+<p align="center"><img src="assets/ems-logo.svg" alt="EMSebi" width="115"></p>
+
 # EMS · MikroTik Route Manager
-تغییر روت کاربر بدون نیاز به کانکت شدن مجدد کاربر با یوزر و پروفایل جدید . دسترسی کاربر جهت جابجایی بین مسیرهای انتخاب شده به راحتی
-**English** | [فارسی — راهنمای کامل](README_FA.md)
 
-## Project reference / مرجع اصلی پروژه
+**English** | [فارسی](README_FA.md)
 
-[**مرجع یکپارچه مشخصات، تصمیم‌ها و وضعیت توسعه (فارسی)**](docs/PROJECT-SOURCE-OF-TRUTH-FA.md) · [Multi-router implementation tracker](https://github.com/emsebi/MikroTik-Route-Manager/issues/6)
+A standalone RouterOS 7 web panel for switching VPN/PPP and HotSpot user routes without reconnecting, managing multiple routers independently, and automatically maintaining destination Address Lists from ASN/CIDR sources.
 
-## Quick installation and maintenance
+## Three independent ways to use EMS
 
-On Linux with Docker Engine, Compose v2 and Git installed:
+| Feature | Full Route Manager | Destination Lists Only | File Exports |
+|---|---|---|---|
+| RouterOS REST account | Required | Required | Not required |
+| Online users, per-user permissions, route profiles | Yes | — | — |
+| Direct destination Address List updates | Yes | Yes | — |
+| Downloadable .rsc feeds | Independent export tab | Independent export tab | Yes |
+| Non-overlapping client CIDRs | Required for multiple Full routers | Not required | Not required |
 
-```bash
-curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh
-sudo bash ems-install.sh
-```
+### 1. User route switching
 
-Select **1 Install**, **2 Update**, **3 Reset administrator**, **4 Show settings**, or **5 Change web port**. The installer asks for a free host port (default 8088), the host LAN IP, router address and administrator credentials for a new database. Existing accounts and database volumes are preserved. On Debian/Ubuntu, supported prerequisite packages are installed automatically. Manual Docker installs retain browser-based first-run setup.
+- Identify active PPP/OpenVPN and HotSpot sessions by the real client IP; no separate user login.
+- One active profile per connection, multiple source Address Lists per profile.
+- Profile icons, global and per-user defaults, allowed profiles, remembered selection and admin overrides.
+- Per-router profile and permission storage; two routers may have the same username or profile name without sharing data.
+- View online users and switch their permitted route from the administrator panel.
+- Existing MikroTik routing, Mangle, NAT and firewall rules decide the actual traffic path. Existing flows may need to reconnect after an egress IP change.
 
-### Ready-made Docker image / RouterOS
+### 2. Destination Address Lists (ASN/CIDR)
 
-After importing the image for your architecture and mounting persistent `/data`, open the container shell and type:
+Select a router, enable desired services, enter an existing or new list name, then **Save & Sync Now**. Services can share a list such as DST-VPN or have separate lists. The panel supports Telegram official CIDRs, WhatsApp/Meta (AS32934), YouTube/Google (AS15169/AS36040), WeChat/Tencent (AS132203/AS45090) and custom named services with multiple ASNs.
 
-```sh
-ems-list
-```
+Choose automatic updates every 6, 12, 24 or 48 hours, or Sync Now manually. Results show the last attempt and success, additions, removals, unchanged and desired prefix totals per list. The panel adds and verifies desired records before removing stale owned records in still-active lists. Manual/dynamic/disabled entries and inactive lists are not deleted. IPv4 only; an ASN covers other services of the same network too, so it is not an exact application classifier.
 
-Select **1** to create or reset the administrator username and password, **2** to display the web address and settings, or **0** to exit. Password input is hidden; stored passwords are not displayed. Direct commands: `ems-list reset` and `ems-list show`. On Linux Docker use `docker exec -it mikrotik-route-manager ems-list`. The internal web port is 8080; the router administrator decides VETH, port forwarding, firewall and routing. No new final image archive is released until testing is approved.
+### 3. File Exports — no REST account required
 
-## Switch services without reconnecting
+Choose a unique filename, services and list names, and explicitly enable publishing. Generate Now refreshes the .rsc file; enabled feeds refresh automatically every 24 hours. Each card shows status, prefix count, file size and timestamps. The last valid file remains available when the upstream source fails. Stop Publishing removes the file from disk and disables downloads and refresh; Resume restores generation with the saved configuration. Delete removes the saved definition as well. A stopped/deleted export does **not** remove entries already imported into MikroTik.
 
-EMS Route Manager lets VPN and HotSpot users change their permitted service, internet egress route or network access from a simple web page — without disconnecting their VPN/HotSpot session or connecting with a different username. Select an authorized profile and the panel updates the current session's MikroTik Address List memberships. The administrator's existing routing and firewall policies determine the actual traffic path and access. Existing internet flows may need to reconnect if their egress IP or route changes.
+Each router can independently download the feed using a trusted HTTPS endpoint. See the [copy-ready RouterOS script and scheduler](examples/routeros-fetch-scheduler.rsc) and [full guide](docs/ROUTEROS-FEED.md). Never import an executable file from an untrusted source. Keep each feed/list under a single owner; do not combine direct REST and independent file writers for the same list.
 
-## Real user interface
+## Installation & maintenance
 
-**English**
-
-![English route selection](docs/screenshots/user-en.png)
-
-**فارسی**
-
-![Persian route selection](docs/screenshots/user-fa.png)
-
-**Administration — User permissions**
-
-![User permissions tab](docs/screenshots/admin-users.png)
-
-**Initial settings — RouterOS script generator**
-
-![Initial settings tab](docs/screenshots/admin-settings.png)
-
-These user-supplied captures show an earlier UI brand label; the current interface uses EMS. Connection details and password-bearing script lines are redacted.
-
-
-
-A lightweight, standalone self-service web panel for RouterOS 7 PPP/OpenVPN and HotSpot users. Users choose one authorized route profile; each profile can contain multiple firewall Address Lists. Routing, mangle, NAT and VPN configuration remain under the network administrator's control.
-
-## Features
-
-- Simple user page: no second login for recognized active VPN/HotSpot sessions.
-- One active profile per connection, with multiple Address Lists per profile.
-- Default profile, per-user allowed profiles, icons and administrator overrides.
-- Independent active routes per connection IP; permissions remain username-based.
-- RouterOS HTTPS REST settings and configuration script generation.
-- Persian/English interface; single Python container with SQLite.
-- Only application-owned static Address List entries are managed.
-
-## Installation
+On Linux with Docker Engine and Compose v2:
 
 ```bash
-git clone https://github.com/emsebi/MikroTik-Route-Manager.git
-cd MikroTik-Route-Manager
-cp .env.example .env
-nano .env
-docker compose up -d --build
+curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh && sudo bash ems-install.sh
 ```
 
-Set PANEL_BIND to the server's LAN/VPN IP and MIKROTIK_HOST to the router. Open `http://SERVER_IP:8088/` for users or `/login` for administrators. Fresh installs: open the base URL and create the administrator password directly in the browser. Username is admin; there is no default password or terminal setup. Existing passwords are preserved. Keep the panel reachable only by the administrator until this one-time setup is complete. Configure the router in the Initial Settings tab.
+Menu: Install, Update, Reset administrator, Show settings, Change web port. Choose the host LAN bind address and port (default 8088). Open `http://SERVER_IP:8088/login` for administrator setup; fresh installs create the admin password in the web interface (username admin). No default password. Existing volume and accounts are preserved. For container console management, run `ems-list` or `docker exec -it mikrotik-route-manager ems-list`. See [Persian full guide](README_FA.md) for additional deployment notes and [manual installation](docs/INSTALL.md).
 
-## RouterOS requirements
+## Router management and security
 
-Use a dedicated REST API account, HTTPS, source-IP restrictions and trusted certificates. Preserve the actual VPN/HotSpot source IP to identify sessions. Restrict panel access to authorized networks; use trusted HTTPS for admin access. The panel does not create routing rules.
+Register a dedicated HTTPS REST account on each Full or Destination-only router. The setup page generates a copyable RouterOS account/bootstrap script. Check the source restriction before applying it, as it affects access to www-ssl. Verify the TLS certificate; router write permission is not limited to Address Lists. Keep the actual client IP (no shared SNAT), and assign non-overlapping IPv4 client CIDRs to multiple Full routers. Router removal stops management and preserves stored configuration and MikroTik records. Backup/Audit supports per-router profile/user JSON export and restore; back up the whole private /data volume separately for router credentials and other settings.
 
-## Docker / RouterOS container image
+## Current interface
 
-See the [Persian installation guide](README_FA.md#۶-ساخت-image-برای-میکروتیک-و-انتقال-از-dockerportainer) for architecture-specific image archives and RouterOS container deployment. Hardware compatibility and real Address List switching require validation on your router.
+<!-- CURRENT_UI_START -->
+Actual screenshots are generated by the repository's screenshot workflow using isolated example data.
+<!-- CURRENT_UI_END -->
 
-## User experience
+## Release status
 
-Connect to PPP/OpenVPN or HotSpot and open the base URL. The panel identifies the active session using the actual browser source IP; no additional user password is required. The current profile is highlighted, and choosing another authorized profile replaces the application-managed list membership. Unregistered users always follow the current global default. Simultaneous connections with the same username can use different profiles. The last choice is the starting profile for a new connection; existing sessions remain independent. If no permissions are registered, the user can only see the current/default profile.
+VM acceptance of the latest export-management build and automated application/HTTP/browser tests passed. Actual RouterOS import and end-to-end multi-router traffic routing still require validation on the intended RouterOS version. This is a lab-tested candidate, not a claim of production certification. The software does not create routing, NAT, Mangle or tunnel rules.
 
-## Administrator experience
-
-- Create, edit and delete named profiles with icons and one or more Address Lists. Existing router list names can be suggested.
-- Choose the global default for unregistered users; registered users keep their last selected profile. new installations use EMS-DEFAULT, while older installations preserve existing settings.
-- Grant individual PPP or HotSpot usernames access to selected profiles. Set a personal default separately from self-service permissions. An explicit default change resets the saved selection; otherwise the last route persists.
-- Change an online user's route directly from the admin panel for a selected connection IP, without granting additional self-service permissions.
-- Configure and test the router HTTPS REST connection, and generate a RouterOS configuration script with a dedicated account and source restrictions.
-- Change the administrator password and use the setup command again when needed.
-
-## Profile backup and restore
-
-The Backup tab exports and restores profile definitions, user permissions, personal defaults and last selections as JSON. Administrator passwords and router credentials are excluded. Restoring replaces profile data for the configured router after explicit confirmation; the next sync applies the restored routes. Keep the file private. This is not an encrypted full database backup.
-
-## Data and security
-
-The SQLite database resides at `/data/route-manager.sqlite3`. Back up the volume separately from the image. The router API credential is stored in the database, so keep the volume and backups private. RouterOS write permission is not restricted to Address Lists; restrict the dedicated API account and service by source IP and firewall. Never paste a generated service restriction before checking the source address. Use a trusted certificate or a configured CA bundle for TLS verification.
-
-The app only removes its own static entries (EMSebi or legacy RouteMgr ownership comments); manual or dynamic entries remain untouched. Existing dynamic memberships can still match router policies. The panel does not change routing rules. User identification requires preserving the client IP: shared SNAT is not supported.
-
-## CLI and image export
-
-```bash
-docker exec -it mikrotik-route-manager python /app/app.py setup
-docker exec mikrotik-route-manager python /app/app.py check
-docker exec mikrotik-route-manager python /app/app.py show
-docker exec mikrotik-route-manager python /app/app.py sync
-docker buildx build --platform linux/arm64 --tag mikrotik-route-manager:0.2-arm64 --load .
-docker save --output mikrotik-route-manager-0.2-arm64.tar mikrotik-route-manager:0.2-arm64
-```
-
-Select linux/amd64 for x86-64/CHR. For RouterOS container deployment, enable the container package and mode, choose an isolated VETH network, mount persistent /data storage and allow only the required traffic. See the [full Persian guide](README_FA.md) for RouterOS commands and additional CLI examples. Export a Docker image using docker save, not docker export.
-
-## Status
-
-[Release acceptance checklist](docs/ACCEPTANCE.md)
-
-Lab deployment and REST connection have been tested; production use and real group switching require controlled integration tests.
+[Acceptance checklist](docs/ACCEPTANCE.md) · [Project reference](docs/PROJECT-SOURCE-OF-TRUTH-FA.md)
 
 ---
 
-### سازنده و حمایت مالی | Author & Support
+**Ebrahim Mamani / ابراهیم مامانی (EMSebi)** · [GitHub](https://github.com/emsebi) · [Telegram](https://t.me/EMSebi) · [★ Star](https://github.com/emsebi/MikroTik-Route-Manager) · [Donate](https://reymit.ir/EMSebi)
 
-**Ebrahim Mamani / ابراهیم مامانی (EMSebi)** · [GitHub](https://github.com/emsebi) · [Telegram](https://t.me/EMSebi) · [★ Star](https://github.com/emsebi/MikroTik-Route-Manager) · [Donate / حمایت مالی](https://reymit.ir/EMSebi)
-
-<details>
-<summary>Crypto donations / حمایت با ارز دیجیتال</summary>
+<details><summary>Crypto donations</summary>
 
 - BTC: `bc1qy5ktdduz7p23nds67u4tmpa3se4cetxsnurzr0`
 - USDT (TRC20): `TTtgCYCdWR8PxdacyWgaRPX6cj4raD2BxH`

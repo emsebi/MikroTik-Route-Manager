@@ -96,7 +96,7 @@ install_app() {
     read -r -p 'Panel LAN IPv4 (default 127.0.0.1): ' bind
     bind="${bind:-127.0.0.1}"
     port="$(choose_port 8088)"
-    read -r -p 'MikroTik IP or DNS [192.168.88.1]: ' router
+    read -r -p 'MikroTik IP or DNS (optional; Enter to configure later): ' router
     router="${router:-192.168.88.1}"
     [[ "$bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && "$bind" != 0.0.0.0 ]] || { echo 'Choose a specific LAN IPv4 or loopback.'; exit 1; }
     [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { echo 'Invalid port'; exit 1; }
@@ -104,7 +104,7 @@ install_app() {
     printf 'PANEL_BIND=%s\nPANEL_PORT=%s\nMIKROTIK_HOST=%s\n' "$bind" "$port" "$router" > .env
   fi
   docker compose -p "$PROJECT" build route-manager
-  docker compose -p "$PROJECT" run --rm --no-deps route-manager ems-list init
+  echo 'First visit: open /login to create the administrator password (admin). Restrict access until setup is complete.'
   docker compose -p "$PROJECT" up -d --no-build
   show_url
 }
