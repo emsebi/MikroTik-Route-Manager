@@ -185,7 +185,7 @@ def sync_destinations():
             else:
                 result=dst.sync(config,router_request)
         except Exception:
-            save_settings(destination_state='failed',destination_error='Sync failed; previous managed prefixes retained where possible')
+            save_settings(destination_state='failed',destination_error='Sync failed; changes may be partial. Review the connection and retry. Counts below refer only to the last verified success.')
             raise
         save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())),destination_pending='0',destination_state='success',destination_error='')
         return result
@@ -2300,7 +2300,12 @@ a:hover{text-decoration:underline}
             result={}
         if last and isinstance(result,dict):
             added=int(result.get('added',0));removed=int(result.get('removed',0));total=int(result.get('prefixes',0))
-            dest+=f'<table><tr><th>Added / اضافه</th><th>Removed / حذف</th><th>Unchanged / بدون تغییر</th><th>Desired total / مجموع</th></tr><tr><td>{added}</td><td>{removed}</td><td>{max(0,total-added)}</td><td>{total}</td></tr></table>'
+            dest+='<p class="muted">Last verified successful result / نتیجه آخرین همگام‌سازی موفق</p>'
+            dest+=f'<table><tr><th>Address List</th><th>Added / اضافه</th><th>Removed / حذف</th><th>Unchanged / بدون تغییر</th><th>Desired total / مجموع</th></tr><tr><th>Total / کل</th><td>{added}</td><td>{removed}</td><td>{max(0,total-added)}</td><td>{total}</td></tr>'
+            for list_name,counts in sorted(result.get('lists',{}).items()):
+                n=int(counts['prefixes']);a=int(counts['added']);d=int(counts['removed'])
+                dest+=f'<tr><td>{escape(list_name)}</td><td>{a}</td><td>{d}</td><td>{max(0,n-a)}</td><td>{n}</td></tr>'
+            dest+='</table>'
         if state=='failed':
             dest+='<p role="alert">'+escape(setting('destination_error','Sync failed'))+'</p>'
         dest+=f'<form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section></section>'
