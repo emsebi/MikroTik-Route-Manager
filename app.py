@@ -1097,6 +1097,7 @@ def render(body, title='انتخاب مسیر', message=''):
     .topbar{{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:26px;flex-wrap:wrap}}
     .identity{{display:flex;align-items:center;gap:11px;direction:ltr}}
     .logo{{display:grid;place-items:center;width:38px;height:38px;background:#245bd2;color:white;border-radius:12px;font-weight:800;font-family:Arial,sans-serif;font-size:14px}}
+    .ems-original-logo{{display:block;object-fit:contain;background:#fff;border-radius:8px;padding:3px;flex-shrink:0}}
     .brand{{font-size:14px;font-weight:750;color:#203652;letter-spacing:-.2px;direction:ltr}}
     .admin-link{{font-size:12px;text-decoration:none;color:#71819b;padding:7px 10px;border:1px solid #dfe7f3;border-radius:9px;background:#fff}}
     .admin-link:hover{{color:#245bd2;border-color:#a8c3f5}}
@@ -1196,7 +1197,7 @@ def render(body, title='انتخاب مسیر', message=''):
     @media(max-width:360px){{.route-grid{{grid-template-columns:1fr}}}}
     {EMS_THEME_CSS}
     </style></head><body><main>
-    <header class="topbar"><div class="identity"><span class="logo" aria-hidden="true">EMS</span><span class="brand">EMS Route Manager</span></div><nav class="nav-actions"><div class="lang-switch" role="group" aria-label="Language"><button type="button" data-set-lang="fa" aria-pressed="true">FA</button><button type="button" data-set-lang="en" aria-pressed="false">EN</button></div>{nav}</nav></header>
+    <header class="topbar"><div class="identity"><img class="ems-original-logo" src="/assets/ems-logo.svg" alt="EMSebi" width="72" height="35"><span class="brand">EMS Route Manager</span></div><nav class="nav-actions"><div class="lang-switch" role="group" aria-label="Language"><button type="button" data-set-lang="fa" aria-pressed="true">FA</button><button type="button" data-set-lang="en" aria-pressed="false">EN</button></div>{nav}</nav></header>
     {notice}{body}<p class="footer-note">انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN</p><p class="footer-note"><small>EMSebi · Ebrahim Mamani · <a href="https://github.com/emsebi/MikroTik-Route-Manager" target="_blank" rel="noopener noreferrer">★ GitHub</a> · <a href="https://t.me/EMSebi" target="_blank" rel="noopener noreferrer">Telegram</a> · <a href="https://reymit.ir/EMSebi" target="_blank" rel="noopener noreferrer">Donate / حمایت</a></small></p>
     {script_tag}<script src="/assets/i18n.js" defer></script></main></body></html>'''
 
@@ -1433,7 +1434,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         if cookies:
             self.send_header('Set-Cookie',cookies)
         self.end_headers()
@@ -1641,6 +1642,17 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 self.send_header('Content-Disposition','attachment; filename="'+name+'.rsc"')
                 self.send_header('Content-Length',str(len(data)))
                 self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == '/assets/ems-logo.svg':
+                data=(Path(__file__).resolve().parent/'assets'/'ems-logo.svg').read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type','image/svg+xml')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','public, max-age=3600')
+                self.send_header('Content-Security-Policy',"default-src 'none'; img-src data:; sandbox")
                 self.send_header('X-Content-Type-Options','nosniff')
                 self.end_headers()
                 self.wfile.write(data)
@@ -1993,6 +2005,7 @@ body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center
 .shell{width:100%;max-width:420px}
 .brand{display:flex;align-items:center;gap:12px;justify-content:center;margin-bottom:26px;direction:ltr}
 .logo{width:44px;height:44px;display:grid;place-items:center;background:linear-gradient(135deg,#2764dd,#133c94);border-radius:14px;color:white;font:bold 18px "Segoe UI",Arial,sans-serif;box-shadow:0 8px 22px #174ba327}
+.ems-original-logo{display:block;object-fit:contain;background:#fff;border-radius:8px;padding:3px;flex-shrink:0}
 .brand-name{color:#17243d;font:bold 17px "Segoe UI",Arial,sans-serif;letter-spacing:-.3px}
 .card{background:#fff;border:1px solid #e5ebf4;border-radius:22px;padding:36px;box-shadow:0 18px 48px rgba(19,48,96,.075)}
 .eyebrow{font-size:12px;color:#3365b9;font-weight:700;margin:0 0 7px}
@@ -2017,7 +2030,7 @@ a:hover{text-decoration:underline}
 </head>
 <body>
 <main class="shell">
-<div class="lang-switch login-language" role="group" aria-label="Language"><button type="button" data-set-lang="fa" aria-pressed="true">FA</button><button type="button" data-set-lang="en" aria-pressed="false">EN</button></div><div class="brand"><div class="logo" aria-hidden="true">EMS</div><span class="brand-name">EMS Route Manager</span></div>
+<div class="lang-switch login-language" role="group" aria-label="Language"><button type="button" data-set-lang="fa" aria-pressed="true">FA</button><button type="button" data-set-lang="en" aria-pressed="false">EN</button></div><div class="brand"><img class="ems-original-logo" src="/assets/ems-logo.svg" alt="EMSebi" width="72" height="35"><span class="brand-name">EMS Route Manager</span></div>
 <section class="card" aria-labelledby="login-title">
 <p class="eyebrow">پنل مدیریت</p>
 <h1 id="login-title">ورود به حساب</h1>
