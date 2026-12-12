@@ -1117,6 +1117,64 @@ EMS_THEME_CSS = "\n.lang-switch {\n  direction:ltr; display:inline-flex;gap:2px;
 
 EMS_LOGIN_THEME_CSS = "\n.login-language {display:flex;width:max-content;margin:0 auto 12px;gap:2px;padding:3px;\n background:rgba(73,89,139,.25);border:1px solid rgba(164,185,244,.22);\n border-radius:999px;direction:ltr;}\n.login-language button {width:auto!important;height:auto!important;margin:0!important;\n min-width:42px;padding:5px 11px!important;border:0!important;border-radius:999px!important;\n background:transparent!important;box-shadow:none!important;color:#adb9d0!important;\n font:700 11px/1.5 Tahoma,Arial,sans-serif!important;}\n.login-language button[aria-pressed=\"true\"] {\n background:linear-gradient(115deg,#317de4,#845dea)!important;color:#fff!important;\n}\n" + "\n:root { color-scheme: dark; color: #f1f5ff; background: #080b13; }\nbody {\n  color: #edf2ff;\n  background:\n    radial-gradient(ellipse at 8% 0%,rgba(76,87,222,.28),transparent 44%),\n    radial-gradient(ellipse at 90% 100%,rgba(67,126,235,.15),transparent 52%),\n    linear-gradient(155deg,#080b13,#121526 65%,#080b13);\n}\n.logo { background: linear-gradient(135deg,#3c85ec,#845ee7);box-shadow:0 9px 28px rgba(78,111,235,.25); }\n.brand-name { color:#f0f4ff; }\n.card {\n  background: linear-gradient(150deg,rgba(33,40,64,.97),rgba(16,20,35,.98));\n  border:1px solid rgba(157,178,235,.19);\n  box-shadow:0 24px 75px rgba(0,0,0,.30),inset 0 1px 0 rgba(255,255,255,.045);\n}\n.eyebrow { color:#94b8ff; }\nh1 { color:#f4f6ff; }\n.intro,.caption,.footer { color:#aab6d0; }\nlabel { color:#dbe4fa; }\ninput { background:rgba(7,13,27,.85); color:#f4f7ff;border-color:rgba(148,175,231,.28); }\ninput:focus { border-color:#87a9ff;box-shadow:0 0 0 3px rgba(91,135,237,.19); }\ninput::placeholder { color:#8593af; }\nbutton { background:linear-gradient(112deg,#337ee4,#7d59e4);box-shadow:0 9px 27px rgba(67,96,224,.19); }\nbutton:hover { background:linear-gradient(112deg,#4b93f7,#916df4); }\n.error { background:rgba(162,49,72,.18);color:#ffc0cb;border-color:rgba(223,96,122,.3); }\n.footer { border-color:rgba(150,172,220,.15); }\na { color:#a2c4ff; }\na:hover { color:#d5c5ff; }\n"
 
+PUBLIC_IP_JS = r"""'use strict';
+(() => {
+  const panel=document.querySelector('[data-public-ip-panel]');
+  if(!panel)return;
+  const values=[...document.querySelectorAll('[data-public-ip-value]')];
+  const status=panel.querySelector('[data-ip-status]');
+  const refresh=panel.querySelector('[data-ip-refresh]');
+  let generation=0, controller=null, last='', phase='checking', stamp='';
+  const en=()=>document.documentElement.lang==='en';
+  function paint(){
+    const label=(fa,eng)=>en()?eng:fa;
+    for(const node of values)node.textContent=last||'—';
+    for(const node of document.querySelectorAll('[data-ip-internal-label]'))node.textContent=label('IP داخلی','Internal IP');
+    for(const node of document.querySelectorAll('[data-ip-label]'))node.textContent=label('IP اینترنتی (IPv4)','Public IPv4');
+    for(const node of document.querySelectorAll('[data-ip-after-label]'))node.textContent=label('IP اینترنتی پس از تغییر','Public IPv4 after change');
+    refresh.textContent=label('بررسی مجدد','Refresh IP');
+    refresh.disabled=phase==='checking';
+    status.textContent=phase==='checking'?label('در حال بررسی IP خروجی…','Checking egress IP…'):
+      phase==='failed'?label('دریافت IP ممکن نیست؛ دوباره تلاش کنید.','IP lookup unavailable; retry.'):
+      label('آخرین بررسی موفق: ','Last successful check: ')+stamp;
+  }
+  async function probe(){
+    const own=new AbortController();controller=own;
+    const timeout=setTimeout(()=>own.abort(),5000);
+    try{
+      const response=await fetch('https://api.ipify.org/?format=json&_='+Date.now(),{
+        mode:'cors',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:own.signal});
+      if(!response.ok)throw Error('lookup failed');
+      const data=await response.json(),ip=data.ip;
+      if(typeof ip!=='string'||!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)||ip.split('.').some(x=>Number(x)>255))throw Error('invalid IPv4');
+      return ip;
+    }finally{clearTimeout(timeout);}
+  }
+  async function check(afterChange=false){
+    const token=++generation;
+    if(controller)controller.abort();
+    last='';stamp='';phase='checking';paint();
+    // A changed profile does not guarantee a changed public IP. Recheck
+    // after a brief settling period; never substitute the server IP.
+    const delays=afterChange?[500,2500,5000]:[0];
+    for(const delay of delays){
+      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      if(token!==generation)return;
+      try{
+        const ip=await probe();
+        if(token!==generation)return;
+        last=ip;stamp=new Date().toLocaleTimeString();paint();
+      }catch(e){if(token!==generation)return;}
+    }
+    if(token!==generation)return;
+    phase=last?'ready':'failed';paint();
+  }
+  refresh.addEventListener('click',()=>check(false));
+  new MutationObserver(paint).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+  check(panel.dataset.publicIpPanel==='updated');
+})();
+"""
+
 def render(body, title='انتخاب مسیر', message=''):
     """Shared shell: user route selection is the home page; admin sign-in is secondary."""
     notice = f'<div class="notice" role="status">{escape(message)}</div>' if message else ''
@@ -1182,6 +1240,9 @@ def render(body, title='انتخاب مسیر', message=''):
     .user-summary h1{{font-size:19px;line-height:1.4;margin:0 0 5px}}
     .user-summary .eyebrow{{margin:0 0 3px;font-size:11px}}
     .user-meta{{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;color:#718098;font-size:12px}}
+    .ip-refresh{{width:auto!important;min-height:0!important;padding:3px 9px!important;font-size:11px!important;margin:0!important}}
+    [data-public-ip-panel]{{margin-top:7px}}
+    [data-ip-status]{{flex-basis:100%}}
     .user-meta strong{{color:#17243d;font-size:13px}}
     .user-meta code{{color:#6b7994;font-family:ui-monospace,Consolas,monospace;font-size:12px}}
     .active-summary{{background:#e8f7ef;border:1px solid #c8ebd7;color:#1c7a4b;border-radius:11px;padding:8px 12px;display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}}
@@ -1480,7 +1541,7 @@ class Handler(BaseHTTPRequestHandler):
         if os.getenv('EMS_ACCESS_LOG',os.getenv('MRM_ACCESS_LOG','false')).lower() in ('1','true','yes'):
             print('%s %s' % (self.address_string(), format % args), flush=True)
 
-    def send_html(self, body, status=200, cookies=None):
+    def send_html(self, body, status=200, cookies=None, public_ip=False):
         data = body.encode()
         self.send_response(status)
         self.send_header('Content-Type','text/html; charset=utf-8')
@@ -1489,7 +1550,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('X-Frame-Options','DENY')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        csp="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        if public_ip:
+            csp+="; connect-src https://api.ipify.org"
+        self.send_header('Content-Security-Policy',csp)
         if cookies:
             self.send_header('Set-Cookie',cookies)
         self.end_headers()
@@ -1708,6 +1772,16 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 self.send_header('Content-Length',str(len(data)))
                 self.send_header('Cache-Control','public, max-age=3600')
                 self.send_header('Content-Security-Policy',"default-src 'none'; img-src data:; sandbox")
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == '/assets/public-ip.js':
+                data=PUBLIC_IP_JS.encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type','application/javascript; charset=utf-8')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
                 self.send_header('X-Content-Type-Options','nosniff')
                 self.end_headers()
                 self.wfile.write(data)
@@ -2157,16 +2231,23 @@ a:hover{text-decoration:underline}
         active = active_groups[0] if active_groups else None
         active_html = (escape(active['icon']) + ' <strong>' + escape(active['name']) + '</strong>'
                        if active else 'پروفایل نامشخص')
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        changed = query.get('updated') == ['1']
         hero = (
             '<section class="card user-summary" aria-label="وضعیت اتصال شما">'
             '<div><p class="eyebrow">مسیر اینترنت</p><h1>انتخاب مسیر</h1>'
             '<div class="user-meta"><span>کاربر: <strong>' + escape(own[0]['name']) + '</strong></span>'
             '<span>' + escape(own[0]['kind']) + '</span>'
-            '<span>IP <code>' + escape(ip) + '</code></span></div></div>'
+            '<span><span data-ip-internal-label data-i18n-ignore>IP داخلی</span> <code dir="ltr">' + escape(ip) + '</code></span></div>'
+            '<div class="user-meta" data-public-ip-panel="'+('updated' if changed else 'initial')+'">'
+            '<span><span data-ip-label data-i18n-ignore>IP اینترنتی (IPv4)</span>: <code dir="ltr" data-public-ip-value data-i18n-ignore>—</code></span>'
+            '<button type="button" class="secondary ip-refresh" data-ip-refresh data-i18n-ignore>بررسی مجدد</button>'
+            '<small data-ip-status data-i18n-ignore role="status">در حال بررسی IP خروجی…</small></div></div>'
             '<div class="active-summary"><span>✓ فعال:</span>' + active_html + '</div></section>')
-        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-        message = ('<div class="success-notice" role="status">✓ پروفایل تغییر کرد.</div>'
-                   if query.get('updated') == ['1'] else '')
+        message = ('<div class="success-notice" role="status"><span>✓ پروفایل تغییر کرد.</span> · '
+                   '<span data-ip-after-label data-i18n-ignore>IP اینترنتی پس از تغییر</span>: '
+                   '<code dir="ltr" data-public-ip-value data-i18n-ignore>—</code></div>'
+                   if changed else '')
         sections = []
         for group in groups:
             ids = {o['id'] for o in group['options']}
@@ -2196,7 +2277,7 @@ a:hover{text-decoration:underline}
             profile_html = '<div class="profile-empty">پروفایل مجازی برای انتخاب ثبت نشده است.</div>'
         warnings = sorted({x for result in synced for x in result['unmanaged_overlap']})
         warning_html = '<div class="warning-notice">تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.</div>' if warnings else ''
-        self.send_html(render(hero + message + profile_html + warning_html))
+        self.send_html(render(hero + message + profile_html + warning_html + '<script src="/assets/public-ip.js" defer></script>'),public_ip=True)
 
 
     def admin_page(self):

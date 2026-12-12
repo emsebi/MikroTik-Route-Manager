@@ -21,7 +21,7 @@ class ClientSideJSTest(unittest.TestCase):
     def test_admin_and_language_scripts_parse(self):
         with tempfile.TemporaryDirectory() as tmp:
             for label, script in (('admin', app.ADMIN_JS),
-                                  ('i18n', app.I18N_JS)):
+                                  ('i18n', app.I18N_JS), ('public-ip', app.PUBLIC_IP_JS)):
                 path = Path(tmp) / (label + '.js')
                 path.write_text(script, encoding='utf-8')
                 result = subprocess.run(
