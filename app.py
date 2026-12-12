@@ -1151,7 +1151,7 @@ PUBLIC_IP_JS = r"""'use strict';
   function validIPv4(ip){
     if(typeof ip!=='string'||!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(ip))return false;
     const [a,b,c,d]=ip.split('.').map(Number);
-    return [a,b,c,d].every(x=>x<=255)&&a>0&&a<224&&a!==10&&a!==127&&a!==169&&
+    return [a,b,c,d].every(x=>x<=255)&&a>0&&a<224&&a!==10&&a!==127&&!(a===169&&b===254)&&
       !(a===172&&b>=16&&b<=31)&&!(a===192&&b===168)&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19));
   }
   function cancel(){
