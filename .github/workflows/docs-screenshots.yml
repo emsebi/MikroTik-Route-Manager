@@ -105,20 +105,31 @@ jobs:
                           page.locator('[data-set-lang=en]').first.click()
 
                   # Browser fixture: never reveal the runner's real public IP in screenshots.
-                  egress={'ip':'203.0.113.10','failed':False,'count':0}
+                  egress={'ip':'203.0.113.10','failed':False,'count':0,'hosts':[],'mode':'fallback'}
+                  from urllib.parse import urlsplit
                   def ip_probe(route):
+                      host=urlsplit(route.request.url).hostname
                       egress['count']+=1
-                      if egress['failed']:
+                      egress['hosts'].append(host)
+                      if egress['failed'] or (egress['mode']=='fallback' and host=='api.ipify.org'):
                           return route.abort()
-                      route.fulfill(status=200,content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=app.json.dumps({'ip':egress['ip']}))
-                  page.route('https://api.ipify.org/**',ip_probe)
+                      if egress['mode']=='fallback' and host=='ipv4.icanhazip.com':
+                          return route.fulfill(status=200,content_type='text/plain',headers={'Access-Control-Allow-Origin':'*'},body='192.168.1.1')
+                      if egress['mode']=='fallback' and host=='4.ident.me':
+                          return route.fulfill(status=200,content_type='text/plain',headers={'Access-Control-Allow-Origin':'*'},body='invalid response')
+                      body=app.json.dumps({'ip':egress['ip']}) if host=='api.ipify.org' else egress['ip']+'\n'
+                      route.fulfill(status=200,content_type='application/json' if host=='api.ipify.org' else 'text/plain',headers={'Access-Control-Allow-Origin':'*'},body=body)
+                  for source in app.PUBLIC_IP_SOURCES:
+                      page.route(source+'/**',ip_probe)
                   page.goto(url+'/')
                   expect(page.locator('[data-public-ip-value]')).to_have_text('203.0.113.10')
+                  expect(page.locator('[data-public-ip-panel]')).to_have_attribute('data-ip-source','IP.SB')
+                  assert len(set(egress['hosts']))==4
                   for lang in ('en','fa'):
                       page.locator('[data-set-lang="'+lang+'"]').first.click()
                       expect(page.locator('.profile-tile.is-active')).to_be_visible()
                       page.screenshot(path=str(target/('user-'+lang+'.png')),full_page=True)
-                  # Exercise a genuine profile POST and the redirect, not a forged success URL.
+                  # Exercise a genuine profile POST and redirect.
                   egress['ip']='203.0.113.20'
                   before=egress['count']
                   page.locator('form.profile-form button').filter(has_text='Demo Germany').click()
@@ -126,19 +137,28 @@ jobs:
                   expect(page.locator('.profile-tile.is-active')).to_contain_text('Demo Germany')
                   expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.20')
                   expect(page.locator('[data-public-ip-panel] [data-public-ip-value]')).to_have_text('203.0.113.20')
-                  expect(page.locator('[data-ip-refresh]')).to_be_enabled(timeout=20000)
+                  expect(page.locator('[data-ip-status]')).not_to_contain_text('در حال بررسی',timeout=30000)
                   assert egress['count']>=before+3
                   page.screenshot(path=str(target/'user-profile-changed-fa.png'),full_page=True)
                   page.locator('[data-set-lang=en]').first.click()
                   expect(page.locator('[data-ip-after-label]')).to_have_text('Public IPv4 after change')
                   page.screenshot(path=str(target/'user-profile-changed-en.png'),full_page=True)
+                  # Initial round fails; automatic retry succeeds without another click.
+                  egress.update(failed=True,mode='normal',ip='203.0.113.30')
+                  before=egress['count']
+                  page.locator('[data-ip-refresh]').click()
+                  page.wait_for_timeout(1300)
+                  assert egress['count']>=before+4
+                  egress['failed']=False
+                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.30',timeout=20000)
+                  # All sources fail throughout the bounded retry sequence.
                   egress['failed']=True
                   page.locator('[data-ip-refresh]').click()
-                  expect(page.locator('[data-ip-status]')).to_contain_text('IP lookup unavailable')
+                  expect(page.locator('[data-ip-status]')).to_contain_text('IP lookup unavailable',timeout=30000)
                   expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('—')
-                  egress.update(failed=False,ip='203.0.113.30')
+                  egress.update(failed=False,ip='203.0.113.40')
                   page.locator('[data-ip-refresh]').click()
-                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.30')
+                  expect(page.locator('.success-notice [data-public-ip-value]')).to_have_text('203.0.113.40')
                   page.set_viewport_size({'width':390,'height':844})
                   page.screenshot(path=str(target/'user-mobile.png'),full_page=True)
                   browser.close()
