@@ -31,6 +31,8 @@ Select a router, enable desired services, enter an existing or new list name, th
 
 Choose automatic updates every 6, 12, 24 or 48 hours, or Sync Now manually. Results show the last attempt and success, additions, removals, unchanged and desired prefix totals per list. The panel adds and verifies desired records before removing stale owned records in still-active lists. Manual/dynamic/disabled entries and inactive lists are not deleted. IPv4 only; an ASN covers other services of the same network too, so it is not an exact application classifier.
 
+**ASN Library:** Search the built-in selection of 16 common networks by provider or ASN. Add an entry to the selected router's custom services, then enable it and save/sync. Custom definitions can be edited; to delete, uncheck the service and save first. Deleting the definition does not directly delete RouterOS records or change existing independent file snapshots. For other networks, look up the ASN in [RIPEstat](https://stat.ripe.net/) and add it manually. The library is curated, not an exhaustive live registry.
+
 ### 3. File Exports — no REST account required
 
 Choose a unique filename, services and list names, and explicitly enable publishing. Generate Now refreshes the .rsc file; enabled feeds refresh automatically every 24 hours. Each card shows status, prefix count, file size and timestamps. The last valid file remains available when the upstream source fails. Stop Publishing removes the file from disk and disables downloads and refresh; Resume restores generation with the saved configuration. Delete removes the saved definition as well. A stopped/deleted export does **not** remove entries already imported into MikroTik.
