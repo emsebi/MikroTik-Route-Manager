@@ -2416,14 +2416,14 @@ a:hover{text-decoration:underline}
             current='Active / فعال' if row['enabled'] else 'Stopped / متوقف'
             feed_card=f'<section class="card feed-card"><div class="row"><h3 dir="ltr" data-i18n-ignore>{escape(name)}.rsc</h3><strong>{current}</strong></div><p role="status" dir="auto">{escape(row["status"])}</p><p class="muted" dir="ltr">Last generation: {escape(stamp)} · Last attempt: {escape(attempted)} · {size/1024:.1f} KiB</p>'
             if row['enabled'] and size:
-                export_panel+=f'<p dir="ltr"><a href="{path}">{path}</a></p>'
-            export_panel+='<div class="router-actions">'
+                feed_card+=f'<p dir="ltr"><a href="{path}">{path}</a></p>'
+            feed_card+='<div class="router-actions">'
             field=csrf+f'<input type="hidden" name="feed_name" value="{escape(name)}">'
             if row['enabled']:
-                export_panel+=f'<form method="post" action="/admin/feeds/generate" data-feed-generate>{field}<button type="submit" class="router-action">Generate Now</button></form><form method="post" action="/admin/feeds/disable">{field}<button class="router-action">توقف انتشار</button></form>'
+                feed_card+=f'<form method="post" action="/admin/feeds/generate" data-feed-generate>{field}<button type="submit" class="router-action">Generate Now</button></form><form method="post" action="/admin/feeds/disable">{field}<button class="router-action">توقف انتشار</button></form>'
             else:
-                export_panel+=f'<form method="post" action="/admin/feeds/enable">{field}<button class="router-action">Resume / فعال‌سازی مجدد</button></form>'
-            export_panel+=f'<form method="post" action="/admin/feeds/delete" data-feed-delete="{escape(name)}">{field}<input type="hidden" name="confirm_delete" value="0"><button class="router-action danger-btn">حذف</button></form></div></section>'
+                feed_card+=f'<form method="post" action="/admin/feeds/enable">{field}<button class="router-action">Resume / فعال‌سازی مجدد</button></form>'
+            feed_card+=f'<form method="post" action="/admin/feeds/delete" data-feed-delete="{escape(name)}">{field}<input type="hidden" name="confirm_delete" value="0"><button class="router-action danger-btn">حذف</button></form></div></section>'
             if row['enabled']:
                 export_panel+=feed_card
             else:
