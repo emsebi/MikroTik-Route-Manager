@@ -196,6 +196,46 @@ def feed_rows():
     with admin_db() as cx:
         return [dict(r) for r in cx.execute('SELECT * FROM destination_feeds ORDER BY name')]
 
+def feed_path(name):
+    return BASE/'exports'/(feeds.name(name)+'.rsc')
+
+def feed_disable(name, delete=False):
+    """Stop publication before removing this feed's exact file; never contact RouterOS."""
+    name=feeds.name(name)
+    with FEED_LOCK:
+        with admin_db() as cx:
+            if not cx.execute('SELECT 1 FROM destination_feeds WHERE name=?',(name,)).fetchone():
+                raise ValueError('Unknown feed')
+            cx.execute("UPDATE destination_feeds SET enabled=0,status='Stopped; cleanup pending' WHERE name=?",(name,))
+        try:
+            feed_path(name).unlink(missing_ok=True)
+        except OSError:
+            with admin_db() as cx:
+                cx.execute("UPDATE destination_feeds SET status='Stopped; file cleanup failed' WHERE name=?",(name,))
+            raise
+        with admin_db() as cx:
+            if delete:
+                cx.execute('DELETE FROM destination_feeds WHERE name=?',(name,))
+            else:
+                cx.execute("UPDATE destination_feeds SET status='Stopped; file removed',last_success=0,attempt=0 WHERE name=?",(name,))
+
+def feed_enable(name):
+    name=feeds.name(name)
+    with FEED_LOCK, admin_db() as cx:
+        row=cx.execute('SELECT enabled FROM destination_feeds WHERE name=?',(name,)).fetchone()
+        if not row:
+            raise ValueError('Unknown feed')
+        if not row['enabled']:
+            cx.execute("UPDATE destination_feeds SET enabled=1,status='Pending generation',last_success=0,attempt=0 WHERE name=?",(name,))
+
+def cleanup_disabled_feeds():
+    # Migrate disabled legacy exports without deleting unrelated files.
+    with FEED_LOCK:
+        for row in feed_rows():
+            if not row['enabled']:
+                try: feed_disable(row['name'])
+                except (OSError,ValueError): pass
+
 def feed_save(name, config, enabled):
     name=feeds.name(name)
     if not config or any(k not in destination_catalog() or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
@@ -206,8 +246,11 @@ def feed_save(name, config, enabled):
     with FEED_LOCK, admin_db() as cx:
         if cx.execute('SELECT COUNT(*) FROM destination_feeds').fetchone()[0]>=100 and not cx.execute('SELECT 1 FROM destination_feeds WHERE name=?',(name,)).fetchone():
             raise ValueError('Maximum 100 export feeds')
-        cx.execute('INSERT INTO destination_feeds(name,config,enabled) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,attempt=0',
-                   (name,json.dumps(snapshot),int(enabled)))
+        existing=cx.execute('SELECT config,enabled FROM destination_feeds WHERE name=?',(name,)).fetchone()
+        if existing:
+            raise ValueError('File name already exists; use its existing actions or delete it first')
+        cx.execute('INSERT INTO destination_feeds(name,config,enabled,status) VALUES(?,?,?,?)',
+                   (name,json.dumps(snapshot),int(enabled),'Pending generation' if enabled else 'Stopped; file removed'))
 
 def generate_feed(name):
     name=feeds.name(name)
@@ -215,8 +258,9 @@ def generate_feed(name):
         with admin_db() as cx:
             row=cx.execute('SELECT * FROM destination_feeds WHERE name=?',(name,)).fetchone()
             if not row: raise ValueError('Unknown feed')
+            if not row['enabled']: raise ValueError('Resume publication before generating this file')
             config=json.loads(row['config'])
-            cx.execute('UPDATE destination_feeds SET attempt=? WHERE name=?',(int(time.time()),name))
+            cx.execute("UPDATE destination_feeds SET attempt=?,status='Generating' WHERE name=?",(int(time.time()),name))
         try:
             desired=dst.desired_lists({k:v[2] for k,v in config.items()},lambda k:dst.prefixes(k,catalog=config),config)
             data=feeds.render(name,desired)
@@ -224,7 +268,7 @@ def generate_feed(name):
             feeds.publish(BASE/'exports',name,data)
         except Exception:
             with admin_db() as cx:
-                cx.execute("UPDATE destination_feeds SET status='Failed; last valid file retained' WHERE name=?",(name,))
+                cx.execute('UPDATE destination_feeds SET status=? WHERE name=?',('Failed; last valid file retained' if feed_path(name).is_file() else 'Failed; no file available',name))
             raise
         with admin_db() as cx:
             cx.execute('UPDATE destination_feeds SET last_success=?,status=? WHERE name=?',
@@ -1164,6 +1208,17 @@ let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports','#s
 window.addEventListener?.('hashchange',()=>{const name=location.hash.slice(1);if(['destinations','exports','settings','profiles','online','backup'].includes(name))showAdminTab(name);});
 document.addEventListener('submit',event=>{
   const form=event.target;
+  if(form.matches('[data-feed-delete]')){
+    const name=form.dataset.feedDelete;
+    const en=document.documentElement.lang==='en';
+    if(!window.confirm(en?'Delete '+name+'.rsc and its saved configuration? RouterOS records are unchanged.':'فایل '+name+'.rsc و تنظیمات ذخیره‌شده آن حذف شوند؟ رکوردهای میکروتیک تغییر نمی‌کنند.')){event.preventDefault();return;}
+    form.elements.confirm_delete.value='1';return;
+  }
+  if(form.matches('[data-feed-generate]')){
+    const button=form.querySelector('button[type="submit"]');
+    if(button){button.disabled=true;button.textContent=document.documentElement.lang==='en'?'Generating…':'در حال تولید…';}
+    return;
+  }
   if(!form.matches('[data-router-delete]'))return;
   const en=document.documentElement.lang==='en';
   const name=form.dataset.routerDelete;
@@ -1579,7 +1634,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 target=BASE/'exports'/(name+'.rsc')
                 if not row or not target.is_file():
                     return self.send_html('Feed not available',404)
-                data=target.read_bytes()
+                try: data=target.read_bytes()
+                except FileNotFoundError: return self.send_html('Feed not available',404)
                 self.send_response(200)
                 self.send_header('Content-Type','text/plain; charset=us-ascii')
                 self.send_header('Content-Disposition','attachment; filename="'+name+'.rsc"')
@@ -1811,11 +1867,21 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 feed_save(value('feed_name').strip(),config,value('publish')=='1')
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
             elif path == '/admin/feeds/generate':
-                generate_feed(value('feed_name'))
+                try:
+                    generate_feed(value('feed_name'))
+                except Exception:
+                    # Stored status reports upstream failure; keep the manager on the export panel.
+                    return self.redirect('/admin?router='+ROUTER_ID.get()+'&feed_error=1#exports')
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
             elif path == '/admin/feeds/disable':
-                with FEED_LOCK, admin_db() as cx:
-                    cx.execute('UPDATE destination_feeds SET enabled=0 WHERE name=?',(feeds.name(value('feed_name')),))
+                feed_disable(value('feed_name'))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/enable':
+                feed_enable(value('feed_name'))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/delete':
+                if value('confirm_delete')!='1': raise ValueError('Confirm file deletion')
+                feed_disable(value('feed_name'),delete=True)
                 return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
             elif path == '/admin/destinations/custom':
                 add_custom_destination(value('service_name'),value('asns'),value('address_list').strip())
@@ -1904,6 +1970,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 back+='&new=1#settings'
             elif path.startswith('/admin/destinations/'):
                 back+='#destinations'
+            elif path.startswith('/admin/feeds/'):
+                back+='#exports'
             elif path.startswith('/admin/router'):
                 back+='#settings'
             self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="'+escape(back)+'">بازگشت</a></p></section>'),400)
@@ -2335,14 +2403,26 @@ a:hover{text-decoration:underline}
         for key,(label,asns,suggest) in destination_catalog().items():
             export_panel+=f'<div class="permission-record"><label><input type="checkbox" name="feed_enable_{key}" value="1"> {escape(label)}</label><input name="feed_list_{key}" value="{escape(suggest)}" maxlength="64"></div>'
         export_panel+='<label><input type="checkbox" name="publish" value="1"> انتشار عمومی فایل و بروزرسانی خودکار هر ۲۴ ساعت</label><button>ذخیره فایل</button></form></section>'
+        if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('feed_error')==['1']:
+            export_panel+='<section class="card"><p role="alert">تولید فایل ناموفق بود. وضعیت فایل را بررسی کنید. / Generation failed. Check the file status below.</p></section>'
         for row in feed_rows():
             name=row['name']
             path='/exports/'+name+'.rsc'
-            stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(row['last_success'])) if row['last_success'] else '—'
-            export_panel+=f'<section class="card"><h3>{escape(name)}.rsc</h3><p class="muted">{escape(row["status"])} · {escape(stamp)}</p>'
+            try: size=feed_path(name).stat().st_size
+            except FileNotFoundError: size=0
+            stamp=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(row['last_success'])) if row['last_success'] else '—'
+            attempted=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(row['attempt'])) if row['attempt'] else '—'
+            current='Active / فعال' if row['enabled'] else 'Stopped / متوقف'
+            export_panel+=f'<section class="card feed-card"><div class="row"><h3 dir="ltr" data-i18n-ignore>{escape(name)}.rsc</h3><strong>{current}</strong></div><p role="status" dir="auto">{escape(row["status"])}</p><p class="muted" dir="ltr">Last generation: {escape(stamp)} · Last attempt: {escape(attempted)} · {size/1024:.1f} KiB</p>'
+            if row['enabled'] and size:
+                export_panel+=f'<p dir="ltr"><a href="{path}">{path}</a></p>'
+            export_panel+='<div class="router-actions">'
+            field=csrf+f'<input type="hidden" name="feed_name" value="{escape(name)}">'
             if row['enabled']:
-                export_panel+=f'<p><a href="{path}">{path}</a></p><form method="post" action="/admin/feeds/disable">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button class="secondary">توقف انتشار</button></form>'
-            export_panel+=f'<form method="post" action="/admin/feeds/generate">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button>Generate Now</button></form></section>'
+                export_panel+=f'<form method="post" action="/admin/feeds/generate" data-feed-generate>{field}<button type="submit" class="router-action">Generate Now</button></form><form method="post" action="/admin/feeds/disable">{field}<button class="router-action">توقف انتشار</button></form>'
+            else:
+                export_panel+=f'<form method="post" action="/admin/feeds/enable">{field}<button class="router-action">Resume / فعال‌سازی مجدد</button></form>'
+            export_panel+=f'<form method="post" action="/admin/feeds/delete" data-feed-delete="{escape(name)}">{field}<input type="hidden" name="confirm_delete" value="0"><button class="router-action danger-btn">حذف</button></form></div></section>'
         tabs.append(('exports','File Exports',export_panel))
         if adding:
             tabs=[('settings','افزودن روتر',settings_panel)]
@@ -2381,6 +2461,7 @@ def poll_loop():
 
 def run():
     init_db()
+    cleanup_disabled_feeds()
     server = ThreadingHTTPServer((HOST,PORT),Handler)
     server.cookie_key = session_secret()
     server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
