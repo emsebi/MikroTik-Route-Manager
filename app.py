@@ -2405,6 +2405,7 @@ a:hover{text-decoration:underline}
         export_panel+='<label><input type="checkbox" name="publish" value="1"> انتشار عمومی فایل و بروزرسانی خودکار هر ۲۴ ساعت</label><button>ذخیره فایل</button></form></section>'
         if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('feed_error')==['1']:
             export_panel+='<section class="card"><p role="alert">تولید فایل ناموفق بود. وضعیت فایل را بررسی کنید. / Generation failed. Check the file status below.</p></section>'
+        stopped_cards=[]
         for row in feed_rows():
             name=row['name']
             path='/exports/'+name+'.rsc'
@@ -2413,7 +2414,7 @@ a:hover{text-decoration:underline}
             stamp=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(row['last_success'])) if row['last_success'] else '—'
             attempted=time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(row['attempt'])) if row['attempt'] else '—'
             current='Active / فعال' if row['enabled'] else 'Stopped / متوقف'
-            export_panel+=f'<section class="card feed-card"><div class="row"><h3 dir="ltr" data-i18n-ignore>{escape(name)}.rsc</h3><strong>{current}</strong></div><p role="status" dir="auto">{escape(row["status"])}</p><p class="muted" dir="ltr">Last generation: {escape(stamp)} · Last attempt: {escape(attempted)} · {size/1024:.1f} KiB</p>'
+            feed_card=f'<section class="card feed-card"><div class="row"><h3 dir="ltr" data-i18n-ignore>{escape(name)}.rsc</h3><strong>{current}</strong></div><p role="status" dir="auto">{escape(row["status"])}</p><p class="muted" dir="ltr">Last generation: {escape(stamp)} · Last attempt: {escape(attempted)} · {size/1024:.1f} KiB</p>'
             if row['enabled'] and size:
                 export_panel+=f'<p dir="ltr"><a href="{path}">{path}</a></p>'
             export_panel+='<div class="router-actions">'
@@ -2423,6 +2424,12 @@ a:hover{text-decoration:underline}
             else:
                 export_panel+=f'<form method="post" action="/admin/feeds/enable">{field}<button class="router-action">Resume / فعال‌سازی مجدد</button></form>'
             export_panel+=f'<form method="post" action="/admin/feeds/delete" data-feed-delete="{escape(name)}">{field}<input type="hidden" name="confirm_delete" value="0"><button class="router-action danger-btn">حذف</button></form></div></section>'
+            if row['enabled']:
+                export_panel+=feed_card
+            else:
+                stopped_cards.append(feed_card)
+        if stopped_cards:
+            export_panel+='<details class="card"><summary>Stopped files / فایل‌های متوقف‌شده ('+str(len(stopped_cards))+')</summary>'+''.join(stopped_cards)+'</details>'
         tabs.append(('exports','File Exports',export_panel))
         if adding:
             tabs=[('settings','افزودن روتر',settings_panel)]
