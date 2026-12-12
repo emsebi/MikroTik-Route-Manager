@@ -64,6 +64,7 @@ Screenshots from the running application with isolated example data, not a live 
 
 ![User panel — English](docs/screenshots/current/user-en.png)
 ![User panel — Persian](docs/screenshots/current/user-fa.png)
+![Public IP after profile change](docs/screenshots/current/user-profile-changed-en.png)
 ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
 ![Profile management](docs/screenshots/current/admin-profiles.png)
 ![Destination Lists](docs/screenshots/current/admin-destinations.png)

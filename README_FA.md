@@ -81,6 +81,7 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 
 ![پنل فارسی کاربر](docs/screenshots/current/user-fa.png)
 ![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
+![IP اینترنتی بعد از تغییر پروفایل](docs/screenshots/current/user-profile-changed-fa.png)
 ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online-fa.png)
 ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles-fa.png)
 ![لیست مقصدها](docs/screenshots/current/admin-destinations-fa.png)
