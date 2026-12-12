@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: |
-          python -m pip install playwright
+          python -m pip install playwright pillow
           python -m playwright install --with-deps chromium
       - name: Capture actual software with isolated example data
         run: |
@@ -53,6 +53,17 @@ jobs:
                   if path=='ip/hotspot/user': return [{'name':'Guest01'}]
                   return []
               app.router_request=fake_router
+              # Isolated examples only; never contact a live router or prefix source.
+              app.save_router_meta('Lab Router A','',{'router_host':'192.0.2.1','router_port':'443','router_user':'demo-api','router_pass':'demo-not-a-real-secret','router_verify_tls':'true'})
+              app.save_router_meta('Lab Router B','',{'router_host':'192.0.2.2','router_port':'443','router_user':'demo-api','router_pass':'demo-not-a-real-secret','router_verify_tls':'true'},True,mode='destination')
+              app.save_destinations({'telegram':'DST-TELEGRAM','meta':'DST-META','google':'DST-GOOGLE'})
+              app.save_settings(destination_auto='1',destination_interval='24',destination_state='success',destination_attempt='1797076800',destination_last='1797076800',destination_status=app.json.dumps({'added':3,'removed':0,'prefixes':4,'lists':{'DST-TELEGRAM':{'added':1,'removed':0,'prefixes':1},'DST-META':{'added':1,'removed':0,'prefixes':1},'DST-GOOGLE':{'added':1,'removed':0,'prefixes':2}}}))
+              app.dst.prefixes=lambda key,**kwargs: {'telegram':{'91.108.4.0/22'},'meta':{'157.240.0.0/16'},'google':{'8.8.8.0/24','8.8.4.0/24'}}[key]
+              app.feed_save('DST-VPN',{'telegram':'DST-TELEGRAM','meta':'DST-META','google':'DST-GOOGLE'},True)
+              app.generate_feed('DST-VPN')
+              app.feed_save('Paused-Example',{'meta':'DST-META'},True)
+              app.generate_feed('Paused-Example')
+              app.feed_disable('Paused-Example')
               app.set_session_profile('demo','ppp:DemoUser',groups[1],sessions,'127.0.0.1',privileged=True)
               server=ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
               server.cookie_key=app.session_secret()
@@ -64,6 +75,13 @@ jobs:
                   page=browser.new_page(viewport={'width':1200,'height':900},device_scale_factor=1)
                   page.goto(url+'/login')
                   expect(page.locator('form[action="/setup"]')).to_be_visible()
+                  from PIL import Image
+                  import io
+                  logo=page.locator('img.ems-original-logo')
+                  expect(logo).to_be_visible()
+                  page.wait_for_function("document.querySelector('img.ems-original-logo').complete && document.querySelector('img.ems-original-logo').naturalWidth > 0")
+                  pixels=Image.open(io.BytesIO(logo.screenshot())).convert('RGB')
+                  assert sum(1 for r,g,b in pixels.getdata() if r>130 and r>g*1.5 and r>b*1.5)>20, 'Original red logo did not render'
                   page.screenshot(path=str(target/'setup.png'),full_page=True)
                   page.locator('input[name=password]').fill('demo-only-password-12345')
                   page.locator('input[name=confirm]').fill('demo-only-password-12345')
@@ -75,7 +93,17 @@ jobs:
                       expect(page.locator('[data-admin-panel="'+tab+'"]')).to_be_visible()
                       if tab=='online':
                           expect(page.locator('.online-route-button.is-active')).to_have_count(3)
+                      if tab=='exports':
+                          expect(page.locator('.feed-card').filter(has_text='DST-VPN.rsc')).to_be_visible()
+                          page.locator('summary').filter(has_text='Stopped files').click()
+                      if tab=='settings':
+                          expect(page.locator('tr').filter(has_text='Lab Router B')).to_be_visible()
                       page.screenshot(path=str(target/(name+'.png')),full_page=True)
+                      if tab in ('online','profiles','destinations','exports','settings'):
+                          page.locator('[data-set-lang=fa]').first.click()
+                          page.screenshot(path=str(target/(name+'-fa.png')),full_page=True)
+                          page.locator('[data-set-lang=en]').first.click()
+
                   page.goto(url+'/')
                   for lang in ('en','fa'):
                       page.locator('[data-set-lang="'+lang+'"]').first.click()
@@ -114,11 +142,11 @@ jobs:
 
           ![پنل فارسی کاربر](docs/screenshots/current/user-fa.png)
           ![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
-          ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online.png)
-          ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles.png)
-          ![لیست مقصدها](docs/screenshots/current/admin-destinations.png)
-          ![خروجی فایل](docs/screenshots/current/admin-exports.png)
-          ![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings.png)
+          ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online-fa.png)
+          ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles-fa.png)
+          ![لیست مقصدها](docs/screenshots/current/admin-destinations-fa.png)
+          ![خروجی فایل](docs/screenshots/current/admin-exports-fa.png)
+          ![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings-fa.png)
           ![بکاپ و بازیابی](docs/screenshots/current/admin-backup.png)
           ![راه‌اندازی اولیه](docs/screenshots/current/setup.png)
 
