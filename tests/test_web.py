@@ -154,6 +154,34 @@ class WebTest(unittest.TestCase):
             self.assertEqual([r['id'] for r in app.routers()],['main'])
             self.assertTrue((app.BASE/('router-'+other+'.sqlite3')).exists())
 
+    def test_export_http_lifecycle_and_feedback(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        fields={'csrf':csrf,'feed_name':'web-feed'}
+        with mock.patch.object(app,'router_request',return_value=[]), mock.patch.object(app.dst,'prefixes',return_value={'8.8.8.0/24'}):
+            self.post('/admin/feeds/save',{**fields,'feed_enable_meta':'1','feed_list_meta':'DST','publish':'1'})
+            page=self.post('/admin/feeds/generate',fields)
+            self.assertIn('1 prefixes',page)
+            self.assertIn('/exports/web-feed.rsc',page)
+            self.assertIn(b'8.8.8.0/24',self.opener.open(self.url+'/exports/web-feed.rsc').read())
+            page=self.post('/admin/feeds/disable',fields)
+            self.assertIn('Stopped; file removed',page)
+            self.assertNotIn('data-feed-generate',page)
+            self.assertFalse(app.feed_path('web-feed').exists())
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.opener.open(self.url+'/exports/web-feed.rsc')
+            self.assertEqual(err.exception.code,404)
+            self.post('/admin/feeds/enable',fields)
+            with mock.patch.object(app.dst,'prefixes',side_effect=RuntimeError('test upstream failure')):
+                page=self.post('/admin/feeds/generate',fields)
+                self.assertIn('Generation failed',page)
+                self.assertIn('Failed; no file available',page)
+            self.post('/admin/feeds/generate',fields)
+            self.assertTrue(app.feed_path('web-feed').exists())
+            page=self.post('/admin/feeds/delete',{**fields,'confirm_delete':'1'})
+            self.assertNotIn('web-feed.rsc',page)
+            self.assertFalse(app.feed_path('web-feed').exists())
+
     def test_unified_router_connection_and_copyable_routeros_bootstrap(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
