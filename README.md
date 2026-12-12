@@ -25,6 +25,8 @@ A standalone RouterOS 7 web panel for switching VPN/PPP and HotSpot user routes 
 - View online users and switch their permitted route from the administrator panel.
 - Existing MikroTik routing, Mangle, NAT and firewall rules decide the actual traffic path. Existing flows may need to reconnect after an egress IP change.
 
+**Public IP:** The user panel displays its internal session IP and the public IPv4 observed from the browser. After a successful profile change it rechecks the IP and shows it in the success message. A Refresh IP button retries on demand. The browser contacts [ipify](https://www.ipify.org/) directly over HTTPS without sending account credentials; the public IP is not saved by this app. If the lookup is blocked or unavailable, the panel reports the failure and continues operating. This is the egress for the lookup destination, not proof that all destinations follow the same route; connection reuse or destination-specific policies may keep the same IP.
+
 ### 2. Destination Address Lists (ASN/CIDR)
 
 Select a router, enable desired services, enter an existing or new list name, then **Save & Sync Now**. Services can share a list such as DST-VPN or have separate lists. The panel supports Telegram official CIDRs, WhatsApp/Meta (AS32934), YouTube/Google (AS15169/AS36040), WeChat/Tencent (AS132203/AS45090) and custom named services with multiple ASNs.
