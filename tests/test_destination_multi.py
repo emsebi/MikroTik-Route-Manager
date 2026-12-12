@@ -51,9 +51,9 @@ class DestinationTest(unittest.TestCase):
                 {'.id':'user','list':'SRC','address':'10.0.0.1','comment':'EMSebi:ppp:user'}]
         config={'meta':'DST'}
         loader=lambda _: {'157.240.0.0/16'}
-        self.assertEqual(dst.sync(config,r,loader),{'added':1,'removed':1,'prefixes':1})
+        self.assertEqual(dst.sync(config,r,loader),{'added':1,'removed':1,'prefixes':1,'lists':{'DST':{'added':1,'removed':1,'prefixes':1}}})
         self.assertTrue({'manual','dynamic','user'}.issubset({x['.id'] for x in r.rows}))
-        self.assertEqual(dst.sync(config,r,loader),{'added':0,'removed':0,'prefixes':1})
+        self.assertEqual(dst.sync(config,r,loader),{'added':0,'removed':0,'prefixes':1,'lists':{'DST':{'added':0,'removed':0,'prefixes':1}}})
         r.fail=True
         with self.assertRaises(RuntimeError):
             dst.sync(config,r,lambda _: {'31.13.64.0/18'})
