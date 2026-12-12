@@ -71,9 +71,23 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 ## تصاویر آخرین نسخه پنل
 
 <!-- CURRENT_UI_START -->
-تصاویر از مرورگر واقعی نرم‌افزار با داده‌های نمونه تولید می‌شوند.
-<!-- CURRENT_UI_END -->
+## تصاویر آخرین نسخه پنل
 
+تصاویر از اجرای واقعی نرم‌افزار در مرورگر با داده‌های آزمایشی تهیه شده‌اند، نه روتر عملیاتی یا تصویر ساختگی.
+
+![پنل فارسی کاربر](docs/screenshots/current/user-fa.png)
+![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
+![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online-fa.png)
+![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles-fa.png)
+![لیست مقصدها](docs/screenshots/current/admin-destinations-fa.png)
+![خروجی فایل](docs/screenshots/current/admin-exports-fa.png)
+![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings-fa.png)
+![بکاپ و بازیابی](docs/screenshots/current/admin-backup.png)
+![راه‌اندازی اولیه](docs/screenshots/current/setup.png)
+
+[نمای موبایل](docs/screenshots/current/user-mobile.png)
+
+<!-- CURRENT_UI_END -->
 ## وضعیت نسخه
 
 نسخه مدیریت خروجی فایل روی VM اجرا و توسط کاربر بررسی شده و تست خودکار نرم‌افزار و HTTP موفق بوده است. Import واقعی RouterOS و مسیریابی عملی بین چند روتر هنوز باید روی نسخه RouterOS مقصد اعتبارسنجی شود. برنامه هیچ Rule مربوط به Mangle، NAT، Routing یا Tunnel ایجاد نمی‌کند.
