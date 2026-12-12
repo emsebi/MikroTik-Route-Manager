@@ -126,6 +126,34 @@ class WebTest(unittest.TestCase):
         self.assertNotIn('test-api-pw',html)
 
 
+    def test_router_registry_forms_and_scoped_profiles(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        def token(rid=None):
+            return hmac.new(self.server.csrf_key,('admin:admin'+(':'+rid if rid else '')).encode(),hashlib.sha256).hexdigest()
+        def router(name,host,cidrs,new=False,mode='full',rid='main',multi=False):
+            return self.post('/admin/router',{'csrf':token(rid if multi else None),'router_id':rid,'router_name':name,
+                'host':host,'port':'443','username':'ems-api','password':'test-secret','cidrs':cidrs,'router_mode':mode,
+                'new_router':'1' if new else '0'})
+        with mock.patch.object(app,'router_request',return_value=[]):
+            self.assertIn('Registered Routers',self.opener.open(self.url+'/admin?new=1').read().decode())
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                router('Second','192.0.2.2','10.10.2.0/24',True)
+            self.assertIn('Set the existing router client ranges',failure.exception.read().decode())
+            router('First','192.0.2.1','10.10.1.0/24')
+            html=router('Second','192.0.2.2','10.10.2.0/24',True)
+            other=next(r['id'] for r in app.routers() if r['name']=='Second')
+            self.assertIn('/admin?router='+other+'#profiles',html)
+            self.assertIn('action="/admin/router/delete"',html)
+            self.post('/admin/group/save',{'csrf':token(other),'router_id':other,'name':'Second only','icon':'🌐','list_name':'SRC-B'})
+            self.assertNotIn('Second only',[g['name'] for g in app.all_groups()])
+            with app.router_scope(other):
+                self.assertIn('Second only',[g['name'] for g in app.all_groups()])
+            html=router('Second renamed','192.0.2.2','10.10.2.0/24',rid=other,multi=True)
+            self.assertIn('Second renamed',html)
+            self.post('/admin/router/delete',{'csrf':token(other),'router_id':other,'confirm_delete':'1'})
+            self.assertEqual([r['id'] for r in app.routers()],['main'])
+            self.assertTrue((app.BASE/('router-'+other+'.sqlite3')).exists())
+
     def test_unified_router_connection_and_copyable_routeros_bootstrap(self):
         self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
         html=self.opener.open(self.url+'/admin',timeout=5).read().decode()
