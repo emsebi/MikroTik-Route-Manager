@@ -52,6 +52,18 @@ jobs:
                   assert page.evaluate('navigator.clipboard.readText()')==script
                   page.locator('[data-admin-tab="online"]').click()
                   expect(page.locator('#router-connection-form')).not_to_be_visible()
+              # Same router links must switch panels even when only the URL hash changes.
+              page.locator('[data-admin-tab="settings"]').click()
+              page.locator('[data-router-section="profiles"]').click()
+              expect(page.locator('[data-admin-panel="profiles"]')).to_be_visible()
+              expect(page.locator('#profiles-router-title')).to_contain_text('Router-01')
+              expect(page.locator('[data-admin-tab="profiles"]')).to_contain_text('Router-01')
+              page.locator('[data-admin-tab="settings"]').click()
+              page.locator('[data-router-section="destinations"]').click()
+              expect(page.locator('[data-admin-panel="destinations"]')).to_be_visible()
+              page.locator('[data-admin-tab="settings"]').click()
+              page.locator('[data-router-section="settings"]').click()
+              expect(page.locator('#router-connection-form')).to_be_visible()
               assert not errors, errors
               print('Both languages: prefill, validation, generation, clipboard and tabs passed.')
               browser.close()
