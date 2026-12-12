@@ -11,11 +11,10 @@
 On Linux with Docker Engine, Compose v2 and Git installed:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh
-sudo bash ems-install.sh
+curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh && sudo bash ems-install.sh
 ```
 
-Select **1 Install**, **2 Update**, **3 Reset administrator**, **4 Show settings**, or **5 Change web port**. The installer asks for a free host port (default 8088), the host LAN IP, router address and administrator credentials for a new database. Existing accounts and database volumes are preserved. On Debian/Ubuntu, supported prerequisite packages are installed automatically. Manual Docker installs retain browser-based first-run setup.
+Select **1 Install**, **2 Update**, **3 Reset administrator**, **4 Show settings**, or **5 Change web port**. The installer asks for a free host port (default 8088), the host LAN IP and optional router address. On a fresh database, the first browser visit to `/login` creates the admin password (username `admin`); no default password is shipped. Existing accounts and database volumes are preserved. On Debian/Ubuntu, supported prerequisite packages are installed automatically. Restrict access to the panel until first-run setup is complete.
 
 ### Ready-made Docker image / RouterOS
 
@@ -26,6 +25,29 @@ ems-list
 ```
 
 Select **1** to create or reset the administrator username and password, **2** to display the web address and settings, or **0** to exit. Password input is hidden; stored passwords are not displayed. Direct commands: `ems-list reset` and `ems-list show`. On Linux Docker use `docker exec -it mikrotik-route-manager ems-list`. The internal web port is 8080; the router administrator decides VETH, port forwarding, firewall and routing. No new final image archive is released until testing is approved.
+
+## Three independent operating modes (RouterOS 7 only)
+
+| Mode | Router credentials | What it does |
+| --- | --- | --- |
+| Full Route Manager | HTTPS REST account | Change active PPP/HotSpot user source Address Lists and manage allowed profiles; optionally sync destination lists. |
+| Destination Lists Only | HTTPS REST account | Push ASN/CIDR destinations directly to a selected router, without user management. |
+| File Exports | None | Generate named .rsc files from selected services, with no router registration, IP address or password. Each router fetches and imports its own file. |
+
+Select existing Address Lists or enter new names. Multiple services may share DST-VPN or use separate lists. Built-ins: Telegram, WhatsApp/Meta, YouTube/Google and WeChat/Tencent. Custom services accept a name, one or more ASNs and a list name. ASN coverage is not an exact application filter; other company services can match. IPv4 only in the current candidate.
+
+Enable public publishing explicitly in File Exports; files are generated every 24 hours and stored at /data/exports. The last valid file is retained when a source fails. For a router with no REST access, configure a trusted HTTPS endpoint and run:
+
+```routeros
+/tool fetch url="https://panel.example.com/exports/DST-VPN.rsc" check-certificate=yes dst-path=DST-VPN.rsc
+/import file-name=DST-VPN.rsc
+```
+
+Use a RouterOS scheduler to repeat both operations only after a successful fetch. Inspect executable imports and use only a trusted server. Do not mix independent file feeds and REST ownership for the same destination list. Neither mode creates Mangle, NAT, tunnel or routing rules.
+
+### Administration layout
+
+Daily online users and permissions on the first tab; router-specific Profiles, Destination Lists, Router Setup, Backup/Audit, and independent File Exports. Distinct non-overlapping client CIDRs and the real client source IP are required for multi-router user routing. Destination-only routers do not need client CIDRs.
 
 ## Switch services without reconnecting
 
@@ -123,9 +145,9 @@ Select linux/amd64 for x86-64/CHR. For RouterOS container deployment, enable the
 
 ## Status
 
-[Release acceptance checklist](docs/ACCEPTANCE.md)
+[Release acceptance checklist](docs/ACCEPTANCE.md) · [Multi-router and destination candidate PR #9](https://github.com/emsebi/MikroTik-Route-Manager/pull/9)
 
-Lab deployment and REST connection have been tested; production use and real group switching require controlled integration tests.
+The new multi-router, ASN and file export functions are a development candidate. Real RouterOS import, routing acceptance and VM deployment must be verified before release. The screenshots below/above from older releases are not evidence of the new functions.
 
 ---
 

@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/docs-screenshots.yml']
+  pull_request:
+    paths: ['app.py','destination_lists.py','feed_exports.py','.github/workflows/docs-screenshots.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -34,7 +36,7 @@ jobs:
               app.BASE=Path(directory)
               app.DB_FILE=app.BASE/'route-manager.sqlite3'
               app.init_db()
-              groups=[app.save_group('Iran',['DEMO_IRAN'],icon='🇮🇷'),app.save_group('England',['DEMO_UK'],icon='🇬🇧'),app.save_group('Germany',['DEMO_DE'],icon='🇩🇪')]
+              groups=[app.save_group('Demo Iran',['DEMO_IRAN'],icon='🇮🇷'),app.save_group('Demo England',['DEMO_UK'],icon='🇬🇧'),app.save_group('Demo Germany',['DEMO_DE'],icon='🇩🇪')]
               app.set_default_group(groups[0])
               app.save_user_groups('ppp:DemoUser',groups,groups[0])
               app.save_user_groups('hotspot:Guest01',[],groups[0])
@@ -60,7 +62,7 @@ jobs:
               with sync_playwright() as p:
                   browser=p.chromium.launch(args=['--no-sandbox'])
                   page=browser.new_page(viewport={'width':1200,'height':900},device_scale_factor=1)
-                  page.goto(url)
+                  page.goto(url+'/login')
                   expect(page.locator('form[action="/setup"]')).to_be_visible()
                   page.screenshot(path=str(target/'setup.png'),full_page=True)
                   page.locator('input[name=password]').fill('demo-only-password-12345')
@@ -68,7 +70,7 @@ jobs:
                   page.locator('form[action="/setup"] button').click()
                   page.wait_for_url('**/admin')
                   page.locator('[data-set-lang=en]').first.click()
-                  for tab,name in [('online','admin-online'),('profiles','admin-profiles'),('users','admin-users'),('settings','admin-settings'),('backup','admin-backup')]:
+                  for tab,name in [('online','admin-online'),('profiles','admin-profiles'),('destinations','admin-destinations'),('exports','admin-exports'),('settings','admin-settings'),('backup','admin-backup')]:
                       page.locator('[data-admin-tab="'+tab+'"]').click()
                       expect(page.locator('[data-admin-panel="'+tab+'"]')).to_be_visible()
                       if tab=='online':
@@ -97,7 +99,8 @@ jobs:
           ![User panel — Persian](docs/screenshots/current/user-fa.png)
           ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
           ![Profile management](docs/screenshots/current/admin-profiles.png)
-          ![User permissions and personal default](docs/screenshots/current/admin-users.png)
+          ![Destination Lists](docs/screenshots/current/admin-destinations.png)
+          ![File Exports](docs/screenshots/current/admin-exports.png)
           ![Router setup and script generator](docs/screenshots/current/admin-settings.png)
           ![Backup and restore](docs/screenshots/current/admin-backup.png)
           ![First setup](docs/screenshots/current/setup.png)
@@ -113,7 +116,8 @@ jobs:
           ![پنل انگلیسی کاربر](docs/screenshots/current/user-en.png)
           ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online.png)
           ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles.png)
-          ![دسترسی و پیش‌فرض اختصاصی](docs/screenshots/current/admin-users.png)
+          ![لیست مقصدها](docs/screenshots/current/admin-destinations.png)
+          ![خروجی فایل](docs/screenshots/current/admin-exports.png)
           ![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings.png)
           ![بکاپ و بازیابی](docs/screenshots/current/admin-backup.png)
           ![راه‌اندازی اولیه](docs/screenshots/current/setup.png)
@@ -137,6 +141,7 @@ jobs:
               p.write_text(s)
           PY
       - name: Publish captures to main if source is unchanged
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

@@ -3,6 +3,10 @@
 Only Python standard library. RouterOS 7 HTTPS REST API backend.
 """
 import argparse
+import contextvars
+import concurrent.futures
+import destination_lists as dst
+import feed_exports as feeds
 import base64
 import getpass
 import hashlib
@@ -20,7 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +40,206 @@ TRUSTED_PROXY_IPS = {x.strip() for x in os.getenv('TRUSTED_PROXY_IPS', '').split
 HOTSPOT_FRAME_ORIGINS = tuple(x.strip() for x in os.getenv('HOTSPOT_FRAME_ORIGINS','http://10.1.1.240').split(',') if re.fullmatch(r'https?://[a-zA-Z0-9.:-]+',x.strip()))
 SESSION_TTL = 8 * 3600
 DB_LOCK = threading.RLock()
-ROUTER_LOCK = threading.RLock()
+ROUTER_ID = contextvars.ContextVar('router_id', default='main')
+REGISTRY_LOCK = threading.RLock()
+ROUTER_LOCKS = {}
+LOCK_MAP_GUARD = threading.Lock()
+class ScopedLock:
+    def __enter__(self):
+        with LOCK_MAP_GUARD:
+            lock=ROUTER_LOCKS.setdefault(ROUTER_ID.get(),threading.RLock())
+        lock.acquire()
+        return lock
+    def __exit__(self,*exc):
+        ROUTER_LOCKS[ROUTER_ID.get()].release()
+ROUTER_LOCK=ScopedLock()
+
+@contextmanager
+def router_scope(rid):
+    token=ROUTER_ID.set(rid)
+    try:
+        yield
+    finally:
+        ROUTER_ID.reset(token)
+
+def router_db_path():
+    rid=ROUTER_ID.get()
+    if rid=='main':
+        return DB_FILE
+    if not re.fullmatch(r'[0-9a-f]{32}',rid):
+        raise ValueError('Invalid router ID')
+    return BASE / ('router-'+rid+'.sqlite3')
+
+@contextmanager
+def admin_db():
+    with router_scope('main'), db() as cx:
+        yield cx
+
+def routers():
+    with admin_db() as cx:
+        return [dict(r) for r in cx.execute('SELECT * FROM router_registry WHERE archived=0 ORDER BY id!="main",name')]
+
+def router_meta():
+    return next(r for r in routers() if r['id']==ROUTER_ID.get())
+
+def select_router(ip):
+    return dst.choose_router(routers(),ip)
+
+def save_router_meta(name,cidrs,updates,new=False,mode='full'):
+    if mode not in ('full','destination'):
+        raise ValueError('Invalid router mode')
+    name=name.strip()
+    if not name or len(name)>70:
+        raise ValueError('Router name is required')
+    with REGISTRY_LOCK:
+        rows=routers()
+        rid=secrets.token_hex(16) if new else ROUTER_ID.get()
+        others=[r for r in rows if r['id']!=rid and r.get('mode','full')=='full']
+        if mode=='destination':
+            cidrs=''
+        elif cidrs.strip() or others:
+            cidrs=dst.check_ranges(rows,rid,cidrs)
+        else:
+            cidrs=''
+        for row in rows:
+            if row['id']==rid: continue
+            if row['name'].casefold()==name.casefold():
+                raise ValueError('Duplicate router name')
+            with router_scope(row['id']):
+                if get_router_config()==(updates['router_host'],int(updates['router_port'])):
+                    raise ValueError('Router endpoint already registered')
+        if new and not updates.get('router_pass'):
+            raise ValueError('Password required for new router')
+        with router_scope(rid), ROUTER_LOCK:
+            if new:
+                init_db()
+            elif len(rows)>1 and get_router_config()!=(updates['router_host'],int(updates['router_port'])):
+                raise ValueError('Existing router endpoint cannot be reassigned in multi-router mode')
+            save_settings(**updates)
+            with admin_db() as cx:
+                cx.execute('INSERT INTO router_registry(id,name,cidrs,mode) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,cidrs=excluded.cidrs,mode=excluded.mode',(rid,name,cidrs,mode))
+    return rid
+
+def archive_router(rid):
+    """Stop management, retain its private database and never modify the router."""
+    with REGISTRY_LOCK, router_scope(rid), ROUTER_LOCK:
+        rows=routers()
+        if rid not in {r['id'] for r in rows}:
+            raise ValueError('Router not found')
+        if len(rows)<=1:
+            raise ValueError('At least one registered router must remain')
+        with admin_db() as cx:
+            cx.execute('UPDATE router_registry SET archived=1 WHERE id=?',(rid,))
+        return next(r['id'] for r in rows if r['id']!=rid)
+
+def destination_catalog():
+    catalog=dict(dst.CATALOG)
+    catalog.update(json.loads(setting('custom_destinations','{}')))
+    return catalog
+
+def add_custom_destination(label,asn_text,list_name):
+    label=label.strip()
+    if not 1<=len(label)<=70 or not dst.LIST_RE.fullmatch(list_name):
+        raise ValueError('Invalid service name or Address List')
+    asns=dst.parse_asns(asn_text)
+    with ROUTER_LOCK:
+        if any(label.casefold()==v[0].casefold() for v in destination_catalog().values()):
+            raise ValueError('Service name already exists')
+        custom=json.loads(setting('custom_destinations','{}'))
+        if len(custom)>=100: raise ValueError('Maximum 100 custom services per router')
+        key='custom_'+secrets.token_hex(8)
+        custom[key]=[label,asns,list_name]
+        save_settings(custom_destinations=json.dumps(custom))
+        return key
+
+def destination_config():
+    return json.loads(setting('destination_config','{}'))
+
+def destination_reserved():
+    return set(json.loads(setting('destination_reserved','[]'))) | set(destination_config().values())
+
+def save_destinations(config,confirm=False):
+    with ROUTER_LOCK:
+        if any(k not in destination_catalog() or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
+            raise ValueError('Invalid service or list name')
+        if set(config.values()) & {o['list_name'] for o in all_options()}:
+            raise ValueError('Destination lists must be distinct from source profiles')
+        previous=destination_config()
+        if any(config.get(k)!=v for k,v in previous.items()) and not confirm:
+            raise ValueError('Confirm changed or disabled service mappings')
+        reserved=destination_reserved() | set(config.values())
+        save_settings(destination_config=json.dumps(config),destination_reserved=json.dumps(sorted(reserved)))
+        if previous!=config:
+            save_settings(destination_pending='1',destination_state='pending',destination_attempt='0')
+
+def sync_destinations():
+    with ROUTER_LOCK:
+        config=destination_config()
+        if set(config.values()) & {o['list_name'] for o in all_options()}:
+            raise ValueError('Destination/source profile collision')
+        save_settings(destination_attempt=str(int(time.time())),destination_state='running')
+        try:
+            catalog=destination_catalog()
+            if any(k not in dst.CATALOG for k in config):
+                result=dst.sync(config,router_request,lambda key:dst.prefixes(key,catalog=catalog),catalog)
+            else:
+                result=dst.sync(config,router_request)
+        except Exception:
+            save_settings(destination_state='failed',destination_error='Sync failed; changes may be partial. Review the connection and retry. Counts below refer only to the last verified success.')
+            raise
+        save_settings(destination_status=json.dumps(result),destination_last=str(int(time.time())),destination_pending='0',destination_state='success',destination_error='')
+        return result
+
+FEED_LOCK=threading.RLock()
+
+def feed_rows():
+    with admin_db() as cx:
+        return [dict(r) for r in cx.execute('SELECT * FROM destination_feeds ORDER BY name')]
+
+def feed_save(name, config, enabled):
+    name=feeds.name(name)
+    if not config or any(k not in destination_catalog() or not dst.LIST_RE.fullmatch(v) for k,v in config.items()):
+        raise ValueError('Select at least one valid service and list name')
+    catalog=destination_catalog()
+    # Freeze the source definition so exports do not depend on router settings.
+    snapshot={k:[catalog[k][0],catalog[k][1],v] for k,v in config.items()}
+    with FEED_LOCK, admin_db() as cx:
+        if cx.execute('SELECT COUNT(*) FROM destination_feeds').fetchone()[0]>=100 and not cx.execute('SELECT 1 FROM destination_feeds WHERE name=?',(name,)).fetchone():
+            raise ValueError('Maximum 100 export feeds')
+        cx.execute('INSERT INTO destination_feeds(name,config,enabled) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET config=excluded.config,enabled=excluded.enabled,attempt=0',
+                   (name,json.dumps(snapshot),int(enabled)))
+
+def generate_feed(name):
+    name=feeds.name(name)
+    with FEED_LOCK:
+        with admin_db() as cx:
+            row=cx.execute('SELECT * FROM destination_feeds WHERE name=?',(name,)).fetchone()
+            if not row: raise ValueError('Unknown feed')
+            config=json.loads(row['config'])
+            cx.execute('UPDATE destination_feeds SET attempt=? WHERE name=?',(int(time.time()),name))
+        try:
+            desired=dst.desired_lists({k:v[2] for k,v in config.items()},lambda k:dst.prefixes(k,catalog=config),config)
+            data=feeds.render(name,desired)
+            # Only public, validated destination prefixes are ever published.
+            feeds.publish(BASE/'exports',name,data)
+        except Exception:
+            with admin_db() as cx:
+                cx.execute("UPDATE destination_feeds SET status='Failed; last valid file retained' WHERE name=?",(name,))
+            raise
+        with admin_db() as cx:
+            cx.execute('UPDATE destination_feeds SET last_success=?,status=? WHERE name=?',
+                       (int(time.time()),str(sum(map(len,desired.values())))+' prefixes',name))
+
+def feed_loop():
+    while True:
+        try:
+            for row in feed_rows():
+                if row['enabled'] and time.time()-row['last_success']>=86400 and time.time()-row['attempt']>=900:
+                    try: generate_feed(row['name'])
+                    except Exception: pass
+        except Exception: pass
+        time.sleep(60)
+
 PROFILE_ATTEMPTS = {}
 PROFILE_ATTEMPTS_LOCK = threading.Lock()
 VALID_LIST = re.compile(r'^[a-zA-Z0-9_.:@+\-]{1,64}$')
@@ -75,7 +278,7 @@ def verify_password(password, record):
 @contextmanager
 def db():
     with DB_LOCK:
-        cx = sqlite3.connect(DB_FILE, timeout=10)
+        cx = sqlite3.connect(router_db_path(), timeout=10)
         cx.row_factory = sqlite3.Row
         cx.execute('PRAGMA foreign_keys=ON')
         try:
@@ -121,6 +324,9 @@ def init_db():
     BASE.mkdir(parents=True, exist_ok=True)
     with db() as cx:
         cx.executescript('''
+        CREATE TABLE IF NOT EXISTS router_registry (id TEXT PRIMARY KEY, name TEXT NOT NULL, cidrs TEXT NOT NULL);
+        INSERT OR IGNORE INTO router_registry(id,name,cidrs) VALUES ('main','Router-01','');
+        CREATE TABLE IF NOT EXISTS destination_feeds (name TEXT PRIMARY KEY, config TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, last_success INTEGER NOT NULL DEFAULT 0, attempt INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Not generated');
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS admins (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -142,6 +348,10 @@ def init_db():
           id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT NOT NULL,
           target TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL);
         ''')
+        if 'mode' not in {r['name'] for r in cx.execute('PRAGMA table_info(router_registry)')}:
+            cx.execute("ALTER TABLE router_registry ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'")
+        if 'archived' not in {r['name'] for r in cx.execute('PRAGMA table_info(router_registry)')}:
+            cx.execute("ALTER TABLE router_registry ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         # Forward-compatible schema migration: preserve all existing groups and user choices.
         group_columns = {r['name'] for r in cx.execute('PRAGMA table_info(groups)')}
         if 'icon' not in group_columns:
@@ -160,7 +370,7 @@ def init_db():
         }
         for k, v in initial.items():
             cx.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)', (k, v))
-        if not cx.execute('SELECT 1 FROM admins').fetchone():
+        if ROUTER_ID.get()=='main' and not cx.execute('SELECT 1 FROM admins').fetchone():
             admin_name = os.getenv('ADMIN_USER','admin')
             admin_password = os.getenv('ADMIN_PASSWORD','')
             if admin_password:
@@ -212,7 +422,7 @@ def default_panel_source():
 
 
 def setup_pending():
-    with db() as cx:
+    with admin_db() as cx:
         return not bool(cx.execute('SELECT 1 FROM admins LIMIT 1').fetchone())
 
 
@@ -221,7 +431,7 @@ def create_first_admin(password, confirm):
         raise ValueError('Choose a password of at least 12 characters and confirm it.')
     # The transaction and process lock prevent a second visitor replacing the first admin.
     digest = password_hash(password)
-    with db() as cx:
+    with admin_db() as cx:
         cx.execute('BEGIN IMMEDIATE')
         if cx.execute('SELECT 1 FROM admins LIMIT 1').fetchone():
             return False
@@ -274,6 +484,7 @@ def router_request(method, path, payload=None, timeout=8):
 
 def active_sessions():
     """Read active identities directly from router. Never trust usernames from browser."""
+    if router_meta()['mode']!='full': return []
     ppp = router_request('GET', 'ppp/active')
     hotspot = router_request('GET', 'ip/hotspot/active')
     sessions = []
@@ -287,6 +498,10 @@ def active_sessions():
         name = item.get('user') or item.get('name')
         if ip and name:
             sessions.append({'principal':'hotspot:'+name, 'ip':ip, 'name':name, 'kind':'HotSpot', 'session_id':str(item.get('.id',''))})
+    meta=router_meta()
+    if meta['cidrs']:
+        nets=dst.networks(meta['cidrs'])
+        sessions=[s for s in sessions if any(ipaddress.ip_address(s['ip']) in n for n in nets)]
     return sessions
 
 
@@ -340,6 +555,8 @@ def save_group(name, list_names, group_id=None, require_password=None, new_passw
     if len(set(lists)) != len(lists) or any(not VALID_LIST.fullmatch(x) for x in lists):
         raise ValueError('Duplicate or invalid address list name')
     with ROUTER_LOCK:
+        if set(lists) & destination_reserved():
+            raise ValueError('Destination list cannot be used as a source profile')
         with db() as cx:
             if group_id is not None:
                 row = cx.execute('SELECT id,password_hash,icon FROM groups WHERE id=?',(group_id,)).fetchone()
@@ -575,6 +792,8 @@ def export_profile_backup():
         cx.execute('BEGIN')
         result = {'format':'ems-route-profiles-v1',
                   'router':dict(cx.execute("SELECT key,value FROM settings WHERE key IN ('router_host','router_port')").fetchall())}
+        if ROUTER_ID.get()!='main':
+            result['router']['router_id']=ROUTER_ID.get()
         for table, fields in BACKUP_TABLES.items():
             result[table] = [dict(r) for r in cx.execute('SELECT '+','.join(fields)+' FROM '+table)]
     return result
@@ -587,7 +806,9 @@ def restore_profile_backup(raw):
     if not isinstance(data,dict) or set(data) != set(BACKUP_TABLES)|{'format','router'} or data['format']!='ems-route-profiles-v1':
         raise ValueError('Invalid profile backup format')
     host, port = get_router_config()
-    if data['router'] != {'router_host':host,'router_port':str(port)}:
+    expected_router={'router_host':host,'router_port':str(port)}
+    if ROUTER_ID.get()!='main': expected_router['router_id']=ROUTER_ID.get()
+    if data['router'] != expected_router:
         raise ValueError('Backup belongs to a different router endpoint')
     for table, fields in BACKUP_TABLES.items():
         rows=data[table]
@@ -612,6 +833,8 @@ def restore_profile_backup(raw):
     if not opts or any(not valid_id(r['id']) or not valid_id(r['group_id']) or r['group_id'] not in gids or not text(r['name'],100) or not isinstance(r['list_name'],str) or not VALID_LIST.fullmatch(r['list_name']) or type(r['is_default']) is not int or r['is_default'] not in (0,1) for r in opts):
         raise ValueError('Invalid address list in backup')
     unique(opts,'id'); unique(opts,'list_name')
+    if {r['list_name'] for r in opts} & destination_reserved():
+        raise ValueError('Backup conflicts with destination lists')
     if not any(r['is_default'] for r in opts):
         raise ValueError('A global default is required')
     oids={r['id'] for r in opts}
@@ -666,6 +889,7 @@ def select_profile(actor, principal, group_id, password, sessions, ip):
 
 
 def reconcile_session(sess, selected):
+    if router_meta()['mode']!='full': raise PermissionError('Destination-only router')
     """Only add/remove records with the exact app ownership comment.
     Do not delete PPP-created dynamic or manually owned address-list entries.
     """
@@ -714,6 +938,7 @@ def reconcile_all():
     """Periodically bootstrap defaults, reapply saved choices, and purge stale
     records after disconnect/IP reassignment. Only app-owned records are purged.
     """
+    if router_meta()['mode']!='full': return 0
     opts = all_options()
     if not opts:
         return 0
@@ -737,12 +962,16 @@ def reconcile_all():
                     and (comment[len(owner):], ip) not in current
                     and not bool_ros(e.get('dynamic','false'))):
                 router_request('DELETE','ip/firewall/address-list/'+e['.id'])
-    for principal in sorted({s['principal'] for s in sessions}):
-        apply_for_principal(principal,sessions)
-    return len(sessions)
+    # Ambiguous live addresses must not be assigned by background reconciliation.
+    counts = {}
+    for sess in sessions: counts[sess['ip']]=counts.get(sess['ip'],0)+1
+    unique=[sess for sess in sessions if counts[sess['ip']]==1]
+    for principal in sorted({s['principal'] for s in unique}):
+        apply_for_principal(principal,unique)
+    return len(unique)
 
 
-def poll_loop():
+def legacy_poll_loop():
     # Avoid flooding logs with identical errors while the router is not configured.
     previous_status = None
     while True:
@@ -927,14 +1156,43 @@ def render(body, title='انتخاب مسیر', message=''):
     {notice}{body}<p class="footer-note">انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN</p><p class="footer-note"><small>EMSebi · Ebrahim Mamani · <a href="https://github.com/emsebi/MikroTik-Route-Manager" target="_blank" rel="noopener noreferrer">★ GitHub</a> · <a href="https://t.me/EMSebi" target="_blank" rel="noopener noreferrer">Telegram</a> · <a href="https://reymit.ir/EMSebi" target="_blank" rel="noopener noreferrer">Donate / حمایت</a></small></p>
     {script_tag}<script src="/assets/i18n.js" defer></script></main></body></html>'''
 
-I18N_JS = "'use strict';\n/* EMS bilingual UI: never translate user-entered group names, IPs or credentials. */\n(() => {\n  const english={\"ساخت رمز مدیر\":\"Create Admin Password\",\"راه‌اندازی اولیه\":\"First-time Setup\",\"فقط یک بار، رمز ورود مدیر را تعیین کنید.\":\"Set the administrator password once.\",\"رمزها باید یکسان و حداقل ۱۲ کاراکتر باشند.\":\"Passwords must match and contain at least 12 characters.\",\"تکرار رمز\":\"Confirm Password\",\"ثبت و ورود\":\"Save and Sign In\",\"پروفایل پیش‌فرض اختصاصی\":\"Personal Default Profile\",\"پیش‌فرض عمومی\":\"Global Default\",\"تغییر مسیر کاربر\":\"Change User Route\",\"اعمال مسیر\":\"Apply Route\",\"بکاپ\":\"Backup\",\"بکاپ پروفایل‌ها و کاربران\":\"Profile and user backup\",\"دانلود بکاپ\":\"Download backup\",\"بازیابی پروفایل‌ها\":\"Restore profiles\",\"فایل بکاپ JSON\":\"JSON backup file\",\"محتوای بکاپ\":\"Backup contents\",\"بازیابی بکاپ\":\"Restore backup\",\"انتخاب مسیر\":\"Choose Route\",\"مدیریت\":\"Administration\",\"ورود مدیریت\":\"Admin Login\",\"ورود مدیر\":\"Admin Login\",\"بازگشت به انتخاب مسیر\":\"Back to Route Selection\",\"خروج\":\"Log out\",\"ورود به حساب\":\"Sign In\",\"پنل مدیریت\":\"Admin Panel\",\"برای مدیریت گزینه‌های Address List و دسترسی کاربران وارد شوید.\":\"Sign in to manage address lists and user permissions.\",\"نام کاربری\":\"Username\",\"رمز عبور\":\"Password\",\"ورود به پنل مدیریت\":\"Sign In\",\"نام کاربری یا رمز عبور صحیح نیست.\":\"Incorrect username or password.\",\"رمز مدیریت\":\"Admin password\",\"فقط مدیریت Address List\":\"Address List Manager\",\"پنل انتخاب مسیر کاربران\":\"User Route Selection\",\"مسیر اینترنت\":\"Internet Route\",\"انتخاب مسیر اینترنت\":\"Choose Internet Route\",\"مدیریت مسیر کاربران\":\"User Route Management\",\"دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.\":\"Profile permissions are based on VPN/HotSpot usernames. No separate profile password is needed.\",\"ساخت گروه جدید\":\"Create Group\",\"نام گروه\":\"Group Name\",\"آیکن گروه\":\"Group Icon\",\"ایموجی را انتخاب یا داخل کادر Paste کنید\":\"Select an emoji or paste one\",\"نمونه آیکن‌ها\":\"Icon Presets\",\"انتخاب از روتر یا درج نام جدید\":\"Choose a router list or enter a new name\",\"+ افزودن Address List\":\"+ Add Address List\",\"ایجاد گروه\":\"Create Group\",\"پروفایل پیش‌فرض عمومی\":\"Global Default Profile\",\"ذخیره پیش‌فرض\":\"Save Default\",\"کاربران تعریف‌نشده از پیش‌فرض عمومی و کاربران تعریف‌شده از آخرین انتخاب خود استفاده می‌کنند.\":\"Unregistered users follow the global default; registered users keep their last choice.\",\"دسترسی کاربران\":\"User Permissions\",\"نام کاربر\":\"Username\",\"نوع اتصال\":\"Connection Type\",\"نام کاربری VPN یا HotSpot\":\"VPN or HotSpot username\",\"دسترسی به انتخاب گروه‌ها\":\"Allowed Profiles\",\"نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.\":\"Enter a MikroTik username and select its allowed profiles. No separate password is required.\",\"گروهی انتخاب نشود، کاربر اجازه تغییر مسیر ندارد.\":\"With no selected groups, the user cannot switch routes.\",\"ذخیره دسترسی کاربر\":\"Save Permissions\",\"دسترسی‌های ثبت‌شده\":\"Saved Permissions\",\"هنوز دسترسی اختصاصی برای هیچ کاربری ثبت نشده است.\":\"No user permissions have been configured.\",\"بدون دسترسی\":\"No Access\",\"ویرایش گروه‌های مجاز\":\"Edit Allowed Groups\",\"ذخیره تغییرات\":\"Save Changes\",\"حذف دسترسی کاربر\":\"Remove Permissions\",\"گروه‌های موجود · ویرایش یا حذف\":\"Existing Groups · Edit or Delete\",\"پیش‌فرض\":\"Default\",\"Address Listهای این گروه\":\"Address Lists in This Group\",\"ایموجی را اینجا Paste کنید\":\"Paste an emoji here\",\"حذف گروه\":\"Delete Group\",\"تنظیمات اتصال MikroTik\":\"MikroTik Connection Settings\",\"اتصال از طریق REST API است.\":\"Connected through REST API.\",\"IP یا DNS روتر\":\"Router IP or DNS\",\"پورت HTTPS REST\":\"HTTPS REST Port\",\"نام کاربری API روتر\":\"Router API Username\",\"رمز API روتر (خالی = بدون تغییر)\":\"Router API Password (blank = unchanged)\",\"بررسی گواهی HTTPS\":\"Verify HTTPS Certificate\",\"ذخیره اتصال\":\"Save Connection\",\"ساخت اسکریپت یوزر API میکروتیک\":\"Generate MikroTik API User Script\",\"گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.\":\"Generates a least-privileged REST API group and user. Copy the script into the router terminal. The password stays in your browser.\",\"نام گروه در روتر\":\"Router Group Name\",\"نام کاربر در روتر\":\"Router Username\",\"رمز کاربر\":\"User Password\",\"نوع دسترسی\":\"Access Level\",\"فقط مشاهده\":\"Read Only\",\"مدیریت Address List (دسترسی Write در RouterOS)\":\"Manage Address Lists (RouterOS Write permission)\",\"فقط از IP پنل\":\"Panel IP Only\",\"ایجاد اسکریپت کانفیگ\":\"Generate Configuration Script\",\"خروجی قابل کپی\":\"Copyable Output\",\"کپی اسکریپت\":\"Copy Script\",\"با انتخاب «ایجاد اسکریپت»، دستورات RouterOS اینجا ساخته می‌شوند.\":\"Click Generate Configuration Script to create RouterOS commands.\",\"نکته: سطح write فقط برای Address List نیست و در RouterOS می‌تواند تنظیمات دیگری را نیز تغییر دهد؛ این حساب را صرفاً به IP پنل محدود کنید.\":\"Note: RouterOS Write permission is not limited to Address Lists. Restrict this account to the panel IP.\",\"کاربران آنلاین\":\"Online Users\",\"هر نام کاربری یک ردیف\":\"One row per username\",\"دسترسی\":\"Permissions\",\"تعریف نشده\":\"Not assigned\",\"گروه‌های مجاز\":\"Allowed Groups\",\"بدون پروفایل\":\"No Profile\",\"مسیر فعلی\":\"Current Route\",\"اتصال\":\"Connection\",\"تغییر رمز ورود مدیر فعلی\":\"Change Admin Password\",\"رمز فعلی\":\"Current Password\",\"رمز جدید\":\"New Password\",\"تغییر رمز\":\"Change Password\",\"رویدادهای اخیر\":\"Recent Events\",\"زمان\":\"Time\",\"مدیر/کاربر\":\"Admin/User\",\"هدف\":\"Target\",\"عملیات\":\"Action\",\"انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN\":\"Choose routes without an extra VPN user login\",\"برای مشاهده مسیرهای خود، ابتدا اتصال VPN یا HotSpot را برقرار کنید.\":\"Connect to VPN or HotSpot to see your routes.\",\"اتصال فعالی برای این دستگاه پیدا نشد.\":\"No active connection was found for this device.\",\"IP فعلی\":\"Current IP\",\"ارتباط با روتر برقرار نیست. لطفاً بعداً دوباره تلاش کنید. مدیر می‌تواند اتصال MikroTik را از بخش مدیریت بررسی کند.\":\"Router connection unavailable. Please try again later or ask your administrator to check MikroTik settings.\",\"امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. مسیر فعال فعلاً قابل تأیید نیست.\":\"Cannot check or apply this route on the router. The active route could not be confirmed.\",\"کاربر:\":\"User:\",\"پروفایل فعلی\":\"Current Profile\",\"پروفایل تغییر کرد.\":\"Profile changed.\",\"✓ پروفایل تغییر کرد.\":\"✓ Profile changed.\",\"پروفایل‌های شما\":\"Your Profiles\",\"برای تغییر، یک گزینه را لمس کنید\":\"Tap a profile to switch\",\"پروفایل مجازی برای انتخاب ثبت نشده است.\":\"No selectable profile is configured.\",\"تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.\":\"Another router configuration conflicts with this profile. Please contact the administrator.\",\"خطا در اتصال\":\"Connection Error\",\"تغییر انجام نشد\":\"Change Failed\",\"بازگشت\":\"Back\",\"این روش انتخاب دیگر فعال نیست.\":\"This selection method is no longer available.\",\"هیچ گزینه قابل انتخابی برای این کاربر وجود ندارد.\":\"This user has no selectable profiles.\",\"✓ مسیر اینترنت تغییر کرد\":\"✓ Internet route changed\",\"رمز پروفایل صحیح نیست؛ مسیر قبلی حفظ شد.\":\"Wrong profile password. The previous route is unchanged.\",\"تلاش‌های ناموفق زیاد بوده است. پنج دقیقه بعد دوباره امتحان کنید.\":\"Too many failed attempts. Please try again in five minutes.\",\"نام گروه، نام کاربر، رمز یا IP مجاز نامعتبر است.\":\"Invalid group, username, password, or allowed IP.\",\"اسکریپت آماده شد؛ فقط روی روتر اجرا کنید.\":\"Script generated. Run it only on the intended router.\",\"اسکریپت کپی شد.\":\"Script copied.\",\"متن انتخاب شد؛ Ctrl+C را بزنید.\":\"Text selected; press Ctrl+C to copy.\",\"این پروفایل و لیست‌های آن حذف شوند؟\":\"Delete this profile and its lists?\",\"دسترسی ثبت‌شده این کاربر حذف شود؟\":\"Remove saved permissions for this user?\",\"حذف این لیست\":\"Remove this list\",\"مجاز\":\"Allowed\",\"محدود\":\"Restricted\",\"✅ اتصال به روتر برقرار است\":\"✅ Router connected\",\"❌ اتصال به روتر برقرار نیست\":\"❌ Router unavailable\",\"مدیریت مسیر\":\"Route Management\",\"فقط مشاهده اطلاعات\":\"View Only\",\"ذخیره\":\"Save\",\"فعال\":\"Active\",\"✓ فعال\":\"✓ Active\",\"فعال:\":\"Active:\",\"مسیر\":\"Route\",\"ایجاد\":\"Create\",\"ویرایش\":\"Edit\",\"حذف\":\"Delete\",\"اتصال MikroTik و ساخت کانفیگ REST API\":\"MikroTik REST Connection & Bootstrap\",\"یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.\":\"Enter router settings once. The same values are used to save the connection and generate the script.\",\"پورت HTTPS / www-ssl\":\"HTTPS / www-ssl Port\",\"نام گروه REST API\":\"REST API Group Name\",\"میزان دسترسی\":\"Access Level\",\"خواندن و تغییر Address List\":\"Read and Modify Address Lists\",\"IP مجاز پنل (CIDR)\":\"Allowed Panel IP (CIDR)\",\"تولید اسکریپت کانفیگ روتر\":\"Generate Router Script\",\"اسکریپت RouterOS قابل کپی\":\"Copyable RouterOS Script\",\"از همین مشخصات، ساخت کاربر و گروه و فعال‌سازی www-ssl با پورت انتخابی تولید می‌شود.\":\"The script creates the API user and group and enables www-ssl on the selected port.\",\"در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.\":\"The script creates a TLS certificate only when www-ssl has none. It also restricts www-ssl by IP; incorrect values may block WebFig access. Re-enter your password to generate a script; saved passwords never return to the browser.\",\"اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.\":\"Script generated with the same IP, port, username and password. Review it before applying.\",\"IP/DNS روتر، پورت، نام گروه، کاربر، رمز یا IP مجاز پنل معتبر نیست.\":\"Router IP/DNS, port, group, user, password or allowed panel IP is invalid.\",\"مثلاً 10.1.1.5/32\":\"For example, 10.1.1.5/32\"};\n  const originalText=new WeakMap(),originalAttrs=new WeakMap();\n  const key='emsebi.language',attrs=['placeholder','aria-label','title'];\n  const skip=new Set(['SCRIPT','STYLE','NOSCRIPT','TEXTAREA','CODE','PRE']);\n  let language='fa';\n  function translate(str){\n    const s=str.trim();\n    if(english[s])return english[s];\n    let match=s.match(/^کاربران آنلاین \\((\\d+)\\)$/);\n    if(match)return 'Online Users ('+match[1]+')';\n    match=s.match(/^(.+?) · (\\d+) Address List$/);\n    if(match)return match[1]+' · '+match[2]+' Address Lists';\n    match=s.match(/^گروه‌های مجاز:\\s*(.*)$/);\n    if(match)return 'Allowed Groups: '+translate(match[1]);\n    match=s.match(/^مسیر فعلی:\\s*(.*)$/);\n    if(match)return 'Current Route: '+translate(match[1]);\n    match=s.match(/^کاربر:\\s*(.*)$/);\n    if(match)return 'User: '+match[1];\n    match=s.match(/^(\\d+) اتصال · (.*)$/);\n    if(match)return match[1]+' connections · '+match[2];\n    match=s.match(/^✅ اتصال به روتر برقرار است؛ (\\d+) نشست آنلاین$/);\n    if(match)return '✅ Router connected; '+match[1]+' active sessions';\n    return s;\n  }\n  function translateNode(node){\n    if(!node.parentElement || skip.has(node.parentElement.tagName) ||\n        node.parentElement.closest('[data-i18n-ignore]'))return;\n    if(!originalText.has(node))originalText.set(node,node.nodeValue);\n    const source=originalText.get(node),trimmed=source.trim();\n    if(!trimmed)return;\n    const next=language==='en'?translate(trimmed):trimmed;\n    const offset=source.indexOf(trimmed);\n    const result=source.slice(0,offset)+next+source.slice(offset+trimmed.length);\n    if(node.nodeValue!==result)node.nodeValue=result;\n  }\n  function translateAttrs(el){\n    let original=originalAttrs.get(el);\n    if(!original){original={};originalAttrs.set(el,original);}\n    for(const attr of attrs){\n      if(!el.hasAttribute(attr))continue;\n      if(!(attr in original))original[attr]=el.getAttribute(attr);\n      const next=language==='en'?translate(original[attr]):original[attr];\n      if(el.getAttribute(attr)!==next)el.setAttribute(attr,next);\n    }\n  }\n  function scan(){\n    if(!document.body)return;\n    const elements=[document.body,...document.body.querySelectorAll('*')];\n    for(const el of elements)translateAttrs(el);\n    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);\n    let node;while((node=walker.nextNode()))translateNode(node);\n  }\n  function setLanguage(next){\n    language=next==='en'?'en':'fa';\n    document.documentElement.lang=language;\n    document.documentElement.dir=language==='en'?'ltr':'rtl';\n    try{localStorage.setItem(key,language);}catch(e){}\n    scan();\n    document.querySelectorAll('[data-set-lang]').forEach(btn=>{\n      btn.setAttribute('aria-pressed',String(btn.getAttribute('data-set-lang')===language));\n    });\n    if(window.parent!==window){\n      window.parent.postMessage({type:'mrm-hotspot-widget',\n        visible:!!document.querySelector('.profile'),\n        height:document.documentElement.scrollHeight},'*');\n    }\n  }\n  function start(){\n    let saved='fa';try{saved=localStorage.getItem(key)||'fa';}catch(e){}\n    const query=new URLSearchParams(location.search).get('lang');\n    if(query==='en'||query==='fa')saved=query;\n    setLanguage(saved);\n    document.addEventListener('click',event=>{\n      const button=event.target.closest('[data-set-lang]');\n      if(button)setLanguage(button.getAttribute('data-set-lang'));\n    });\n  }\n  if(document.readyState==='loading')\n    document.addEventListener('DOMContentLoaded',start,{once:true});\n  else start();\n})();\n"
+I18N_JS = "'use strict';\n/* EMS bilingual UI: never translate user-entered group names, IPs or credentials. */\n(() => {\n  const english={\"پروفایل‌ها\":\"Profiles\",\"پروفایل‌های روتر\":\"Router Profiles\",\"پروفایل‌ها و دسترسی کاربران فقط برای همین روتر ذخیره می‌شوند.\":\"Profiles and user permissions are saved only for this router.\",\"حذف روتر فقط مدیریت آن را متوقف می‌کند؛ اطلاعات قبلی و تنظیمات MikroTik حفظ می‌شوند. حداقل یک روتر باید باقی بماند.\":\"Removing a router stops management only; existing data and MikroTik settings are retained. At least one router must remain.\",\"برای جابه‌جایی IP کاربران یا ارسال مستقیم لیست مقصد، دسترسی REST روتر لازم است. برای تولید فایل ASN/CIDR و Fetch/Import هیچ IP، نام کاربری یا رمز روتر لازم نیست.\":\"Router REST credentials are needed to switch user IP lists or push destination lists directly. ASN/CIDR file exports and router-side Fetch/Import require no router IP or credentials.\",\"انتخاب روتر\":\"Select Router\",\"+ افزودن روتر جدید\":\"+ Add Router\",\"نام روتر\":\"Router Name\",\"حالت روتر\":\"Router Mode\",\"رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست\":\"Client IPv4 CIDRs — not required in Destination Only\",\"تنظیمات روتر\":\"Router Setup\",\"افزودن روتر\":\"Add Router\",\"بکاپ و رویدادها\":\"Backup & Audit\",\"رویدادها\":\"Audit\",\"IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.\":\"IPv4 · Official Telegram CIDR / RIPEstat ASN. Full app coverage is not guaranteed. Enter a shared or separate list name.\",\"بروزرسانی خودکار\":\"Automatic Updates\",\"ساعت\":\"Hours\",\"تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.\":\"Confirm changes, disabled services and removal of stale prefixes from still-active lists.\",\"ذخیره مقصدها\":\"Save Destinations\",\"+ افزودن سرویس ASN دلخواه\":\"+ Add Custom ASN Service\",\"نام سرویس\":\"Service Name\",\"افزودن سرویس\":\"Add Service\",\"سرویس جدید ابتدا غیرفعال است؛ سپس آن را تیک بزنید و ذخیره کنید.\":\"New services start disabled; check the box and save to enable.\",\"بدون دسترسی REST یا ثبت روتر. فایل عمومی فقط شامل Prefix و نام Address List است. از HTTPS معتبر استفاده کنید.\":\"No REST access or router registration needed. Public files contain only prefixes and Address List names. Use trusted HTTPS.\",\"نام فایل\":\"File Name\",\"انتشار عمومی فایل و بروزرسانی خودکار هر ۲۴ ساعت\":\"Publish file publicly and refresh every 24 hours\",\"ذخیره فایل\":\"Save File\",\"توقف انتشار\":\"Stop Publishing\",\"پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.\":\"Change the published web port using the host installer menu; NAT and port forwarding remain the administrator's responsibility.\",\"ساخت رمز مدیر\":\"Create Admin Password\",\"راه‌اندازی اولیه\":\"First-time Setup\",\"فقط یک بار، رمز ورود مدیر را تعیین کنید.\":\"Set the administrator password once.\",\"رمزها باید یکسان و حداقل ۱۲ کاراکتر باشند.\":\"Passwords must match and contain at least 12 characters.\",\"تکرار رمز\":\"Confirm Password\",\"ثبت و ورود\":\"Save and Sign In\",\"پروفایل پیش‌فرض اختصاصی\":\"Personal Default Profile\",\"پیش‌فرض عمومی\":\"Global Default\",\"تغییر مسیر کاربر\":\"Change User Route\",\"اعمال مسیر\":\"Apply Route\",\"بکاپ\":\"Backup\",\"بکاپ پروفایل‌ها و کاربران\":\"Profile and user backup\",\"دانلود بکاپ\":\"Download backup\",\"بازیابی پروفایل‌ها\":\"Restore profiles\",\"فایل بکاپ JSON\":\"JSON backup file\",\"محتوای بکاپ\":\"Backup contents\",\"بازیابی بکاپ\":\"Restore backup\",\"انتخاب مسیر\":\"Choose Route\",\"مدیریت\":\"Administration\",\"ورود مدیریت\":\"Admin Login\",\"ورود مدیر\":\"Admin Login\",\"بازگشت به انتخاب مسیر\":\"Back to Route Selection\",\"خروج\":\"Log out\",\"ورود به حساب\":\"Sign In\",\"پنل مدیریت\":\"Admin Panel\",\"برای مدیریت گزینه‌های Address List و دسترسی کاربران وارد شوید.\":\"Sign in to manage address lists and user permissions.\",\"نام کاربری\":\"Username\",\"رمز عبور\":\"Password\",\"ورود به پنل مدیریت\":\"Sign In\",\"نام کاربری یا رمز عبور صحیح نیست.\":\"Incorrect username or password.\",\"رمز مدیریت\":\"Admin password\",\"فقط مدیریت Address List\":\"Address List Manager\",\"پنل انتخاب مسیر کاربران\":\"User Route Selection\",\"مسیر اینترنت\":\"Internet Route\",\"انتخاب مسیر اینترنت\":\"Choose Internet Route\",\"مدیریت مسیر کاربران\":\"User Route Management\",\"دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.\":\"Profile permissions are based on VPN/HotSpot usernames. No separate profile password is needed.\",\"ساخت گروه جدید\":\"Create Group\",\"نام گروه\":\"Group Name\",\"آیکن گروه\":\"Group Icon\",\"ایموجی را انتخاب یا داخل کادر Paste کنید\":\"Select an emoji or paste one\",\"نمونه آیکن‌ها\":\"Icon Presets\",\"انتخاب از روتر یا درج نام جدید\":\"Choose a router list or enter a new name\",\"+ افزودن Address List\":\"+ Add Address List\",\"ایجاد گروه\":\"Create Group\",\"پروفایل پیش‌فرض عمومی\":\"Global Default Profile\",\"ذخیره پیش‌فرض\":\"Save Default\",\"کاربران تعریف‌نشده از پیش‌فرض عمومی و کاربران تعریف‌شده از آخرین انتخاب خود استفاده می‌کنند.\":\"Unregistered users follow the global default; registered users keep their last choice.\",\"دسترسی کاربران\":\"User Permissions\",\"نام کاربر\":\"Username\",\"نوع اتصال\":\"Connection Type\",\"نام کاربری VPN یا HotSpot\":\"VPN or HotSpot username\",\"دسترسی به انتخاب گروه‌ها\":\"Allowed Profiles\",\"نام کاربر میکروتیک را بنویسید و گروه‌های قابل انتخاب را مشخص کنید. هیچ رمز جداگانه‌ای لازم نیست.\":\"Enter a MikroTik username and select its allowed profiles. No separate password is required.\",\"گروهی انتخاب نشود، کاربر اجازه تغییر مسیر ندارد.\":\"With no selected groups, the user cannot switch routes.\",\"ذخیره دسترسی کاربر\":\"Save Permissions\",\"دسترسی‌های ثبت‌شده\":\"Saved Permissions\",\"هنوز دسترسی اختصاصی برای هیچ کاربری ثبت نشده است.\":\"No user permissions have been configured.\",\"بدون دسترسی\":\"No Access\",\"ویرایش گروه‌های مجاز\":\"Edit Allowed Groups\",\"ذخیره تغییرات\":\"Save Changes\",\"حذف دسترسی کاربر\":\"Remove Permissions\",\"گروه‌های موجود · ویرایش یا حذف\":\"Existing Groups · Edit or Delete\",\"پیش‌فرض\":\"Default\",\"Address Listهای این گروه\":\"Address Lists in This Group\",\"ایموجی را اینجا Paste کنید\":\"Paste an emoji here\",\"حذف گروه\":\"Delete Group\",\"تنظیمات اتصال MikroTik\":\"MikroTik Connection Settings\",\"اتصال از طریق REST API است.\":\"Connected through REST API.\",\"IP یا DNS روتر\":\"Router IP or DNS\",\"پورت HTTPS REST\":\"HTTPS REST Port\",\"نام کاربری API روتر\":\"Router API Username\",\"رمز API روتر (خالی = بدون تغییر)\":\"Router API Password (blank = unchanged)\",\"بررسی گواهی HTTPS\":\"Verify HTTPS Certificate\",\"ذخیره اتصال\":\"Save Connection\",\"ساخت اسکریپت یوزر API میکروتیک\":\"Generate MikroTik API User Script\",\"گروه با دسترسی حداقلی و یک کاربر REST API می‌سازد. دستور را کپی کرده و روی ترمینال روتر اجرا کنید. رمز فقط در مرورگر پردازش می‌شود.\":\"Generates a least-privileged REST API group and user. Copy the script into the router terminal. The password stays in your browser.\",\"نام گروه در روتر\":\"Router Group Name\",\"نام کاربر در روتر\":\"Router Username\",\"رمز کاربر\":\"User Password\",\"نوع دسترسی\":\"Access Level\",\"فقط مشاهده\":\"Read Only\",\"مدیریت Address List (دسترسی Write در RouterOS)\":\"Manage Address Lists (RouterOS Write permission)\",\"فقط از IP پنل\":\"Panel IP Only\",\"ایجاد اسکریپت کانفیگ\":\"Generate Configuration Script\",\"خروجی قابل کپی\":\"Copyable Output\",\"کپی اسکریپت\":\"Copy Script\",\"با انتخاب «ایجاد اسکریپت»، دستورات RouterOS اینجا ساخته می‌شوند.\":\"Click Generate Configuration Script to create RouterOS commands.\",\"نکته: سطح write فقط برای Address List نیست و در RouterOS می‌تواند تنظیمات دیگری را نیز تغییر دهد؛ این حساب را صرفاً به IP پنل محدود کنید.\":\"Note: RouterOS Write permission is not limited to Address Lists. Restrict this account to the panel IP.\",\"کاربران آنلاین\":\"Online Users\",\"هر نام کاربری یک ردیف\":\"One row per username\",\"دسترسی\":\"Permissions\",\"تعریف نشده\":\"Not assigned\",\"گروه‌های مجاز\":\"Allowed Groups\",\"بدون پروفایل\":\"No Profile\",\"مسیر فعلی\":\"Current Route\",\"اتصال\":\"Connection\",\"تغییر رمز ورود مدیر فعلی\":\"Change Admin Password\",\"رمز فعلی\":\"Current Password\",\"رمز جدید\":\"New Password\",\"تغییر رمز\":\"Change Password\",\"رویدادهای اخیر\":\"Recent Events\",\"زمان\":\"Time\",\"مدیر/کاربر\":\"Admin/User\",\"هدف\":\"Target\",\"عملیات\":\"Action\",\"انتخاب مسیر · بدون نیاز به نام کاربری یا رمز جداگانه برای کاربران VPN\":\"Choose routes without an extra VPN user login\",\"برای مشاهده مسیرهای خود، ابتدا اتصال VPN یا HotSpot را برقرار کنید.\":\"Connect to VPN or HotSpot to see your routes.\",\"اتصال فعالی برای این دستگاه پیدا نشد.\":\"No active connection was found for this device.\",\"IP فعلی\":\"Current IP\",\"ارتباط با روتر برقرار نیست. لطفاً بعداً دوباره تلاش کنید. مدیر می‌تواند اتصال MikroTik را از بخش مدیریت بررسی کند.\":\"Router connection unavailable. Please try again later or ask your administrator to check MikroTik settings.\",\"امکان بررسی یا اعمال مسیر روی روتر وجود ندارد. مسیر فعال فعلاً قابل تأیید نیست.\":\"Cannot check or apply this route on the router. The active route could not be confirmed.\",\"کاربر:\":\"User:\",\"پروفایل فعلی\":\"Current Profile\",\"پروفایل تغییر کرد.\":\"Profile changed.\",\"✓ پروفایل تغییر کرد.\":\"✓ Profile changed.\",\"پروفایل‌های شما\":\"Your Profiles\",\"برای تغییر، یک گزینه را لمس کنید\":\"Tap a profile to switch\",\"پروفایل مجازی برای انتخاب ثبت نشده است.\":\"No selectable profile is configured.\",\"تداخل با تنظیمات دیگری در روتر وجود دارد. لطفاً به مدیر اطلاع دهید.\":\"Another router configuration conflicts with this profile. Please contact the administrator.\",\"خطا در اتصال\":\"Connection Error\",\"تغییر انجام نشد\":\"Change Failed\",\"بازگشت\":\"Back\",\"این روش انتخاب دیگر فعال نیست.\":\"This selection method is no longer available.\",\"هیچ گزینه قابل انتخابی برای این کاربر وجود ندارد.\":\"This user has no selectable profiles.\",\"✓ مسیر اینترنت تغییر کرد\":\"✓ Internet route changed\",\"رمز پروفایل صحیح نیست؛ مسیر قبلی حفظ شد.\":\"Wrong profile password. The previous route is unchanged.\",\"تلاش‌های ناموفق زیاد بوده است. پنج دقیقه بعد دوباره امتحان کنید.\":\"Too many failed attempts. Please try again in five minutes.\",\"نام گروه، نام کاربر، رمز یا IP مجاز نامعتبر است.\":\"Invalid group, username, password, or allowed IP.\",\"اسکریپت آماده شد؛ فقط روی روتر اجرا کنید.\":\"Script generated. Run it only on the intended router.\",\"اسکریپت کپی شد.\":\"Script copied.\",\"متن انتخاب شد؛ Ctrl+C را بزنید.\":\"Text selected; press Ctrl+C to copy.\",\"این پروفایل و لیست‌های آن حذف شوند؟\":\"Delete this profile and its lists?\",\"دسترسی ثبت‌شده این کاربر حذف شود؟\":\"Remove saved permissions for this user?\",\"حذف این لیست\":\"Remove this list\",\"مجاز\":\"Allowed\",\"محدود\":\"Restricted\",\"✅ اتصال به روتر برقرار است\":\"✅ Router connected\",\"❌ اتصال به روتر برقرار نیست\":\"❌ Router unavailable\",\"مدیریت مسیر\":\"Route Management\",\"فقط مشاهده اطلاعات\":\"View Only\",\"ذخیره\":\"Save\",\"فعال\":\"Active\",\"✓ فعال\":\"✓ Active\",\"فعال:\":\"Active:\",\"مسیر\":\"Route\",\"ایجاد\":\"Create\",\"ویرایش\":\"Edit\",\"حذف\":\"Delete\",\"اتصال MikroTik و ساخت کانفیگ REST API\":\"MikroTik REST Connection & Bootstrap\",\"یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.\":\"Enter router settings once. The same values are used to save the connection and generate the script.\",\"پورت HTTPS / www-ssl\":\"HTTPS / www-ssl Port\",\"نام گروه REST API\":\"REST API Group Name\",\"میزان دسترسی\":\"Access Level\",\"خواندن و تغییر Address List\":\"Read and Modify Address Lists\",\"IP مجاز پنل (CIDR)\":\"Allowed Panel IP (CIDR)\",\"تولید اسکریپت کانفیگ روتر\":\"Generate Router Script\",\"اسکریپت RouterOS قابل کپی\":\"Copyable RouterOS Script\",\"از همین مشخصات، ساخت کاربر و گروه و فعال‌سازی www-ssl با پورت انتخابی تولید می‌شود.\":\"The script creates the API user and group and enables www-ssl on the selected port.\",\"در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.\":\"The script creates a TLS certificate only when www-ssl has none. It also restricts www-ssl by IP; incorrect values may block WebFig access. Re-enter your password to generate a script; saved passwords never return to the browser.\",\"اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.\":\"Script generated with the same IP, port, username and password. Review it before applying.\",\"IP/DNS روتر، پورت، نام گروه، کاربر، رمز یا IP مجاز پنل معتبر نیست.\":\"Router IP/DNS, port, group, user, password or allowed panel IP is invalid.\",\"مثلاً 10.1.1.5/32\":\"For example, 10.1.1.5/32\"};\n  const originalText=new WeakMap(),originalAttrs=new WeakMap();\n  const key='emsebi.language',attrs=['placeholder','aria-label','title'];\n  const skip=new Set(['SCRIPT','STYLE','NOSCRIPT','TEXTAREA','CODE','PRE']);\n  let language='fa';\n  function translate(str){\n    const s=str.trim();\n    if(english[s])return english[s];\n    let match=s.match(/^کاربران آنلاین \\((\\d+)\\)$/);\n    if(match)return 'Online Users ('+match[1]+')';\n    match=s.match(/^(.+?) · (\\d+) Address List$/);\n    if(match)return match[1]+' · '+match[2]+' Address Lists';\n    match=s.match(/^گروه‌های مجاز:\\s*(.*)$/);\n    if(match)return 'Allowed Groups: '+translate(match[1]);\n    match=s.match(/^مسیر فعلی:\\s*(.*)$/);\n    if(match)return 'Current Route: '+translate(match[1]);\n    match=s.match(/^کاربر:\\s*(.*)$/);\n    if(match)return 'User: '+match[1];\n    match=s.match(/^(\\d+) اتصال · (.*)$/);\n    if(match)return match[1]+' connections · '+match[2];\n    match=s.match(/^✅ اتصال به روتر برقرار است؛ (\\d+) نشست آنلاین$/);\n    if(match)return '✅ Router connected; '+match[1]+' active sessions';\n    return s;\n  }\n  function translateNode(node){\n    if(!node.parentElement || skip.has(node.parentElement.tagName) ||\n        node.parentElement.closest('[data-i18n-ignore]'))return;\n    if(!originalText.has(node))originalText.set(node,node.nodeValue);\n    const source=originalText.get(node),trimmed=source.trim();\n    if(!trimmed)return;\n    const next=language==='en'?translate(trimmed):trimmed;\n    const offset=source.indexOf(trimmed);\n    const result=source.slice(0,offset)+next+source.slice(offset+trimmed.length);\n    if(node.nodeValue!==result)node.nodeValue=result;\n  }\n  function translateAttrs(el){\n    let original=originalAttrs.get(el);\n    if(!original){original={};originalAttrs.set(el,original);}\n    for(const attr of attrs){\n      if(!el.hasAttribute(attr))continue;\n      if(!(attr in original))original[attr]=el.getAttribute(attr);\n      const next=language==='en'?translate(original[attr]):original[attr];\n      if(el.getAttribute(attr)!==next)el.setAttribute(attr,next);\n    }\n  }\n  function scan(){\n    if(!document.body)return;\n    const elements=[document.body,...document.body.querySelectorAll('*')];\n    for(const el of elements)translateAttrs(el);\n    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);\n    let node;while((node=walker.nextNode()))translateNode(node);\n  }\n  function setLanguage(next){\n    language=next==='en'?'en':'fa';\n    document.documentElement.lang=language;\n    document.documentElement.dir=language==='en'?'ltr':'rtl';\n    try{localStorage.setItem(key,language);}catch(e){}\n    scan();\n    document.querySelectorAll('[data-set-lang]').forEach(btn=>{\n      btn.setAttribute('aria-pressed',String(btn.getAttribute('data-set-lang')===language));\n    });\n    if(window.parent!==window){\n      window.parent.postMessage({type:'mrm-hotspot-widget',\n        visible:!!document.querySelector('.profile'),\n        height:document.documentElement.scrollHeight},'*');\n    }\n  }\n  function start(){\n    let saved='fa';try{saved=localStorage.getItem(key)||'fa';}catch(e){}\n    const query=new URLSearchParams(location.search).get('lang');\n    if(query==='en'||query==='fa')saved=query;\n    setLanguage(saved);\n    document.addEventListener('click',event=>{\n      const button=event.target.closest('[data-set-lang]');\n      if(button)setLanguage(button.getAttribute('data-set-lang'));\n    });\n  }\n  if(document.readyState==='loading')\n    document.addEventListener('DOMContentLoaded',start,{once:true});\n  else start();\n})();\n"
 ADMIN_JS = r"""
 document.addEventListener('change',function(event){const field=event.target.closest('[data-backup-file]');if(!field||!field.files.length)return;const file=field.files[0];const target=document.getElementById('backup-json');if(!target)return;if(file.size>512000){target.value='';alert('Backup exceeds 512 KB');return;}const reader=new FileReader();reader.onload=()=>{target.value=String(reader.result);};reader.readAsText(file);});
-function showAdminTab(name){if(!document.querySelectorAll)return;const panels=[...document.querySelectorAll('[data-admin-panel]')];if(!panels.some(p=>p.dataset.adminPanel===name))name='online';for(const p of panels)p.hidden=p.dataset.adminPanel!==name;for(const b of document.querySelectorAll('[data-admin-tab]'))b.setAttribute('aria-selected',String(b.dataset.adminTab===name));try{sessionStorage.setItem('ems-admin-tab',name)}catch(e){}}
-let initialAdminTab='online';try{initialAdminTab=sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
+function showAdminTab(name){if(!document.querySelectorAll)return;const panels=[...document.querySelectorAll('[data-admin-panel]')];if(!panels.some(p=>p.dataset.adminPanel===name))name=panels[0]?.dataset.adminPanel||'online';for(const p of panels)p.hidden=p.dataset.adminPanel!==name;for(const b of document.querySelectorAll('[data-admin-tab]'))b.setAttribute('aria-selected',String(b.dataset.adminTab===name));try{sessionStorage.setItem('ems-admin-tab',name)}catch(e){}}
+let initialAdminTab='online';try{initialAdminTab=['#destinations','#exports','#settings','#profiles','#online','#backup'].includes(location.hash)?location.hash.slice(1):sessionStorage.getItem('ems-admin-tab')||'online'}catch(e){}showAdminTab(initialAdminTab);
+window.addEventListener?.('hashchange',()=>{const name=location.hash.slice(1);if(['destinations','exports','settings','profiles','online','backup'].includes(name))showAdminTab(name);});
+document.addEventListener('submit',event=>{
+  const form=event.target;
+  if(!form.matches('[data-router-delete]'))return;
+  const en=document.documentElement.lang==='en';
+  const name=form.dataset.routerDelete;
+  const message=en?'Remove '+name+' from the panel? Management stops, but local data and MikroTik settings are retained.':'روتر '+name+' از پنل حذف شود؟ مدیریت متوقف می‌شود؛ اطلاعات قبلی و تنظیمات میکروتیک حفظ می‌شوند.';
+  if(!window.confirm(message)){event.preventDefault();return;}
+  form.elements.confirm_delete.value='1';
+});
+function updateMappingConfirmation(){
+  const f=document.querySelector('form[action="/admin/destinations/save"]');if(!f)return;
+  const box=f.querySelector('[data-mapping-confirm]'),check=f.querySelector('[name="confirm_mapping"]');
+  if(!box||!check)return;
+  const changed=[...f.querySelectorAll('[data-saved-list]')].some(e=>e.dataset.savedList&&(!e.checked||f.elements['list_'+e.name.slice(7)].value.trim()!==e.dataset.savedList));
+  box.hidden=!changed;check.required=!!changed;if(!changed)check.checked=false;
+}
+document.addEventListener('input',updateMappingConfirmation);
+document.addEventListener('change',updateMappingConfirmation);
+document.addEventListener('DOMContentLoaded',updateMappingConfirmation);
 document.addEventListener('click', function(event) {
+  const jump=event.target.closest('[data-router-section]');
+  if(jump){
+    const target=new URL(jump.href,location.href);
+    const current=new URL(location.href);
+    if(target.pathname===current.pathname && target.searchParams.get('router')===document.querySelector('[data-current-router]')?.dataset.currentRouter && !current.searchParams.has('new') && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey){
+      event.preventDefault();showAdminTab(jump.dataset.routerSection);history.replaceState(null,'',target.pathname+target.search+target.hash);
+      document.querySelector('.admin-tabs')?.scrollIntoView({block:'start'});return;
+    }
+  }
   const tab = event.target.closest('[data-admin-tab]');
-  if(tab){showAdminTab(tab.dataset.adminTab);return;}
+  if(tab){showAdminTab(tab.dataset.adminTab);history.replaceState(null,'',location.pathname+location.search+'#'+tab.dataset.adminTab);return;}
   const emoji = event.target.closest('[data-icon]');
   if (emoji) {
     const form = emoji.closest('form');
@@ -944,7 +1202,7 @@ document.addEventListener('click', function(event) {
   }
   const grant = event.target.closest('[data-grant-user]');
   if (grant) {
-    showAdminTab('users');
+    showAdminTab('online');
     const form = document.getElementById('grant-user-form');
     const saved=[...document.querySelectorAll('form[action="/admin/user/save"]')].find(f=>{const p=f.querySelector('[name="principal"]');return p && p.value===grant.dataset.grantService+':'+grant.dataset.grantUser;});
     if(saved){saved.closest('details').open=true;saved.scrollIntoView({behavior:'smooth',block:'center'});return;}
@@ -1165,7 +1423,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             sessions = active_sessions()
             own = [s for s in sessions if s['ip'] == ip
                    and s['principal'].startswith('hotspot:')]
-            if len({s['principal'] for s in own}) != 1:
+            if len(own) != 1:
                 return self.send_hotspot_widget('',False)
             principal = own[0]['principal']
             policy = get_policy(principal)
@@ -1201,6 +1459,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def redirect(self, location, cookies=None):
         self.send_response(303)
+        if location=='/admin' and ROUTER_ID.get()!='main':
+            location+='?router='+ROUTER_ID.get()
         self.send_header('Location',location)
         if cookies:
             self.send_header('Set-Cookie',cookies)
@@ -1217,7 +1477,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             data, sig = raw.value.rsplit('.', 1)
             name, stamp = json.loads(base64.urlsafe_b64decode(data+'='*(-len(data)%4)))
             if time.time()-int(stamp)>SESSION_TTL: return None
-            with db() as cx:
+            with admin_db() as cx:
                 record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
             if not record: return None
             expected = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
@@ -1227,7 +1487,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def make_cookie(self, name):
         data = base64.urlsafe_b64encode(json.dumps([name,int(time.time())]).encode()).decode().rstrip('=')
-        with db() as cx:
+        with admin_db() as cx:
             record = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
         if not record: raise ValueError('Administrator not found')
         sig = hmac.new(self.server.cookie_key,(data+':'+record['password_hash']).encode(),hashlib.sha256).hexdigest()
@@ -1250,10 +1510,11 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         """Reusable per-session CSRF token for admin and source-IP-bound user forms."""
         admin = self.admin_name()
         identity = 'admin:'+admin if admin else 'user:'+self.client_ip()
+        if len(routers())>1: identity+=':'+ROUTER_ID.get()
         return hmac.new(self.server.csrf_key, identity.encode(), hashlib.sha256).hexdigest()
 
     def csrf_field(self):
-        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}">'
+        return f'<input type="hidden" name="csrf" value="{self.csrf_token()}"><input type="hidden" name="router_id" value="{ROUTER_ID.get()}">'
 
     def first_setup_page(self, error=False):
         notice = '<p role="alert">رمزها باید یکسان و حداقل ۱۲ کاراکتر باشند.</p>' if error else ''
@@ -1264,7 +1525,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         name = self.admin_name()
         if not name:
             return False
-        with db() as cx:
+        with admin_db() as cx:
             row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(name,)).fetchone()
         return bool(row and verify_password('EMSebi-Setup-2026',row['password_hash']))
 
@@ -1272,9 +1533,62 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         body = '<section class="card"><h2>First login / تغییر رمز اولیه</h2><p>Set a new password before using administration.</p><form method="post" action="/admin/change-password">'+self.csrf_field()+'<label>Current / رمز فعلی<input type="password" name="current" required></label><label>New / رمز جدید<input type="password" name="new" minlength="12" required></label><label>Confirm / تکرار رمز<input type="password" name="confirm" minlength="12" required></label><button>Save / ذخیره</button></form></section>'
         return self.send_html(render(body,'مدیریت'))
 
+    def request_scope(self, path, form=None):
+        rows=routers()
+        if path.startswith('/admin/feeds/') and not self.admin_name():
+            return 'main'
+        if path.startswith('/admin'):
+            if not self.admin_name():
+                return 'main'
+            if form is None:
+                rid=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('router',[rows[0]['id']])[0]
+            else:
+                rid=form.get('router_id',[rows[0]['id'] if len(rows)==1 else ''])[0]
+            if rid not in {r['id'] for r in rows}:
+                raise PermissionError('Choose a valid router')
+            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith('/admin/feeds/') and path not in ('/admin/router','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom'):
+                raise PermissionError('Destination-only router')
+            return rid
+        if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
+            rid=select_router(self.client_ip())
+            if form is not None and len(rows)>1 and form.get('router_id',[''])[0]!=rid:
+                raise PermissionError('Router selection expired; reload the page')
+            return rid
+        return 'main'
+
     def do_GET(self):
+        path=urllib.parse.urlsplit(self.path).path
+        try:
+            with router_scope(self.request_scope(path)):
+                if path in ('/','/hotspot/widget'):
+                    with ROUTER_LOCK:
+                        if self.request_scope(path)!=ROUTER_ID.get():
+                            raise PermissionError('Router selection changed')
+                        return self.scoped_GET()
+                return self.scoped_GET()
+        except (PermissionError, ValueError):
+            return self.send_html(render('<p>IP یا روتر معتبر شناسایی نشد.</p>'),403)
+
+    def scoped_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         try:
+            match=re.fullmatch(r'/exports/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.rsc',path)
+            if match:
+                name=match.group(1)
+                row=next((r for r in feed_rows() if r['name']==name and r['enabled']),None)
+                target=BASE/'exports'/(name+'.rsc')
+                if not row or not target.is_file():
+                    return self.send_html('Feed not available',404)
+                data=target.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type','text/plain; charset=us-ascii')
+                self.send_header('Content-Disposition','attachment; filename="'+name+'.rsc"')
+                self.send_header('Content-Length',str(len(data)))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == '/assets/i18n.js':
                 data = I18N_JS.encode('utf-8')
                 self.send_response(200)
@@ -1327,9 +1641,20 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         return urllib.parse.parse_qs(body, keep_blank_values=True)
 
     def do_POST(self):
+        path=urllib.parse.urlsplit(self.path).path
+        try:
+            values=self.read_form()
+            lifecycle=REGISTRY_LOCK if path in ('/admin/router','/admin/router/delete') else nullcontext()
+            with lifecycle, router_scope(self.request_scope(path,values)), ROUTER_LOCK:
+                if self.request_scope(path,values)!=ROUTER_ID.get():
+                    raise PermissionError('Router selection changed')
+                return self.scoped_POST(values)
+        except (PermissionError, ValueError) as exc:
+            return self.send_html(render('<p>درخواست یا روتر معتبر نیست.</p><p>'+escape(exc)+'</p><a href="/admin">بازگشت</a>'),400)
+
+    def scoped_POST(self,values):
         path = urllib.parse.urlsplit(self.path).path
         try:
-            values = self.read_form()
             value = lambda key, default='': values.get(key,[default])[0]
             if path == '/setup':
                 if not setup_pending():
@@ -1347,7 +1672,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 if setup_pending():
                     return self.redirect('/setup')
                 username, password = value('username'), value('password')
-                with db() as cx:
+                with admin_db() as cx:
                     r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
                 if r and verify_password(password, r['password_hash']):
                     return self.redirect('/admin', self.make_cookie(username))
@@ -1359,7 +1684,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 ip = self.client_ip()
                 own = [s for s in sessions if s['ip'] == ip
                        and s['principal'].startswith('hotspot:')]
-                if len({s['principal'] for s in own}) != 1:
+                if len(own) != 1:
                     raise PermissionError('No unique active HotSpot identity')
                 principal = own[0]['principal']
                 select_profile('hotspot:'+principal,principal,int(value('group_id')),
@@ -1369,7 +1694,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 sessions = active_sessions()
                 ip = self.client_ip()
                 own = [s for s in sessions if s['ip'] == ip]
-                if len({s['principal'] for s in own}) != 1:
+                if len(own) != 1:
                     raise PermissionError('VPN or HotSpot user could not be identified')
                 principal = own[0]['principal']
                 try:
@@ -1470,8 +1795,43 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                         raise ValueError('Panel source must be an IPv4 CIDR')
                 updates.update({'router_api_group':group,'router_api_policy':policy,
                                 'router_allow_source':source})
-                save_settings(**updates)
-                audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+                meta=router_meta()
+                rid=save_router_meta(value('router_name',meta['name']),value('cidrs',meta['cidrs']),updates,value('new_router')=='1',value('router_mode',meta['mode']))
+                with router_scope(rid):
+                    audit(actor,'router','configuration',{'host':host,'port':port,'username':updates['router_user']})
+                return self.redirect('/admin?router='+rid+'#settings')
+            elif path == '/admin/router/delete':
+                if value('confirm_delete')!='1':
+                    raise ValueError('Confirm removal of this router from management')
+                rid=ROUTER_ID.get()
+                next_router=archive_router(rid)
+                return self.redirect('/admin?router='+next_router+'#settings')
+            elif path == '/admin/feeds/save':
+                config={key:value('feed_list_'+key).strip() for key in destination_catalog() if value('feed_enable_'+key)=='1'}
+                feed_save(value('feed_name').strip(),config,value('publish')=='1')
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/generate':
+                generate_feed(value('feed_name'))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/feeds/disable':
+                with FEED_LOCK, admin_db() as cx:
+                    cx.execute('UPDATE destination_feeds SET enabled=0 WHERE name=?',(feeds.name(value('feed_name')),))
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#exports')
+            elif path == '/admin/destinations/custom':
+                add_custom_destination(value('service_name'),value('asns'),value('address_list').strip())
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
+            elif path == '/admin/destinations/save':
+                config={key:value('list_'+key).strip() for key in destination_catalog() if value('enable_'+key)=='1'}
+                interval=int(value('interval','24'))
+                if interval not in (6,12,24,48): raise ValueError('Invalid sync interval')
+                save_destinations(config,value('confirm_mapping')=='1')
+                save_settings(destination_interval=str(interval),destination_auto='1' if value('auto')=='1' else '0')
+                if value('sync_now')=='1':
+                    sync_destinations()
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
+            elif path == '/admin/destinations/sync':
+                sync_destinations()
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
             elif path == '/admin/default':
                 list_name = value('default_list')
                 with db() as cx:
@@ -1487,7 +1847,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                     raise ValueError('New password cannot be empty')
                 if self.needs_password_change() and (len(new)<12 or new=='EMSebi-Setup-2026' or new!=value('confirm')):
                     raise ValueError('Choose a new password of at least 12 characters and confirm it')
-                with db() as cx:
+                with admin_db() as cx:
                     row = cx.execute('SELECT password_hash FROM admins WHERE username=?',(actor,)).fetchone()
                     if not row or not verify_password(current,row['password_hash']):
                         raise PermissionError('Current password is incorrect')
@@ -1502,6 +1862,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 audit(actor,name,'add_group',{})
             elif path == '/admin/option':
                 name, lst = value('name').strip(), value('list').strip()
+                if lst in destination_reserved(): raise ValueError('Destination list reserved')
                 if not name or len(name)>70 or not VALID_LIST.fullmatch(lst):
                     raise ValueError('Invalid route option or address-list name')
                 with db() as cx:
@@ -1532,13 +1893,20 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 name, pw = value('username').strip(), value('password')
                 if not re.fullmatch(r'[a-zA-Z0-9._-]{3,50}',name) or not pw:
                     raise ValueError('Invalid admin name or empty password')
-                with db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
+                with admin_db() as cx: cx.execute('INSERT INTO admins VALUES (?,?)',(name,password_hash(pw)))
                 audit(actor,name,'new_admin',{})
             else:
                 return self.send_html(render('Not found'),404)
             self.redirect('/admin')
         except Exception as exc:
-            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="/admin">بازگشت</a></p></section>'),400)
+            back='/admin?router='+ROUTER_ID.get()
+            if path=='/admin/router' and values.get('new_router',['0'])[0]=='1':
+                back+='&new=1#settings'
+            elif path.startswith('/admin/destinations/'):
+                back+='#destinations'
+            elif path.startswith('/admin/router'):
+                back+='#settings'
+            self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="'+escape(back)+'">بازگشت</a></p></section>'),400)
 
     def login_page(self, error=False):
         # Standalone, mobile-first login with no external resources.
@@ -1611,7 +1979,7 @@ a:hover{text-decoration:underline}
                    '<div class="warning-notice" role="status">' + message + '</div></section>'
             return self.send_html(render(body))
         own = [s for s in sessions if s['ip'] == ip]
-        if len({s['principal'] for s in own}) != 1:
+        if len(own) != 1:
             body = ('<section class="card hero"><p class="eyebrow">انتخاب مسیر اینترنت</p>'
                     '<h1>انتخاب مسیر</h1><p class="muted">برای مشاهده مسیرهای خود، ابتدا اتصال VPN یا HotSpot را برقرار کنید.</p>'
                     '<div class="warning-notice">اتصال فعالی برای این دستگاه پیدا نشد.</div>'
@@ -1686,9 +2054,12 @@ a:hover{text-decoration:underline}
 
 
     def admin_page(self):
+        meta=router_meta()
+        adding=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('new')==['1']
         router_error = ''
         try:
             sessions = active_sessions()
+            if meta['mode']=='destination': router_request('GET','ip/firewall/address-list',timeout=2)
         except Exception as exc:
             sessions = []
             router_error = str(exc)
@@ -1702,7 +2073,7 @@ a:hover{text-decoration:underline}
                     router_request('GET','ip/firewall/address-list',timeout=1) or []) if x.get('list')})[:400]
             except Exception:
                 pass
-            for mode, endpoint in (('ppp','ppp/secret'),('hotspot','ip/hotspot/user')):
+            for mode, endpoint in ((('ppp','ppp/secret'),('hotspot','ip/hotspot/user')) if meta['mode']=='full' else ()):
                 try:
                     known_users[mode] = {str(x['name']) for x in (
                         router_request('GET',endpoint,timeout=1) or []) if x.get('name')}
@@ -1719,7 +2090,26 @@ a:hover{text-decoration:underline}
         testmsg = ('❌ اتصال به روتر برقرار نیست: '+router_error) if router_error else f'✅ اتصال به روتر برقرار است؛ {len(sessions)} نشست آنلاین'
         groups = all_groups()
         body = f'<section class="card hero"><h1>مدیریت مسیر کاربران</h1><p class="muted">دسترسی انتخاب پروفایل بر اساس نام کاربری VPN/HotSpot تعریف می‌شود؛ برای گروه‌ها رمز جداگانه لازم نیست.</p></section>'
-        hero = body
+        selector='<section class="card" data-current-router="'+escape(meta['id'])+'"><h2>انتخاب روتر</h2><div class="profile-actions">'+''.join('<a class="pill" '+('aria-current="true" ' if r['id']==meta['id'] else '')+'href="/admin?router='+r['id']+'"><span data-i18n-ignore>'+escape(r['name'])+'</span>'+(' ✓' if r['id']==meta['id'] else '')+'</a>' for r in routers())+'<a class="pill" href="/admin?router='+meta['id']+'&amp;new=1#settings">+ افزودن روتر جدید</a></div><p class="muted">'+escape(meta['name'])+' · '+escape('Destination only' if meta['mode']=='destination' else meta['cidrs'] or 'Single router')+' · '+escape(testmsg)+'</p></section>'
+        management='<section class="card"><h2>Registered Routers / روترهای ثبت‌شده</h2><table><tr><th>Router</th><th>Endpoint</th><th>Mode / CIDR</th><th>Actions</th></tr>'
+        registered=routers()
+        for entry in registered:
+            with router_scope(entry['id']):
+                endpoint,api_port=get_router_config()
+                field=self.csrf_field()
+            link='/admin?router='+entry['id']
+            mode_label='Destination Only' if entry['mode']=='destination' else 'Full'
+            management+='<tr><td>'+escape(entry['name'])+(' ✓' if entry['id']==meta['id'] else '')+'</td><td dir="ltr">'+escape(endpoint)+':'+str(api_port)+'</td><td>'+escape(mode_label+' · '+(entry['cidrs'] or '—'))+'</td><td><div class="router-actions"><a class="router-action" data-router-section="settings" href="'+link+'#settings">ویرایش</a>'
+            if entry['mode']=='full':
+                management+='<a class="router-action" data-router-section="profiles" href="'+link+'#profiles">پروفایل‌ها</a>'
+            management+='<a class="router-action" data-router-section="destinations" href="'+link+'#destinations">Destination Lists</a>'
+            if len(registered)>1:
+                management+='<form method="post" action="/admin/router/delete" data-router-delete="'+escape(entry['name'])+'">'+field+'<input type="hidden" name="confirm_delete" value="0"><button type="submit" class="router-action danger-btn">حذف</button></form>'
+            management+='</div></td></tr>'
+        management+='</table><p class="muted">حذف روتر فقط مدیریت آن را متوقف می‌کند؛ اطلاعات قبلی و تنظیمات MikroTik حفظ می‌شوند. حداقل یک روتر باید باقی بماند.</p></section>'
+        if adding and any(r['mode']=='full' and not r['cidrs'] for r in registered):
+            management+='<section class="card"><p role="alert">برای افزودن روتر Full دوم، ابتدا رنج کاربران روتر Full موجود را در ویرایش آن ذخیره کنید. Destination Only به رنج نیاز ندارد.</p><p class="muted">Before adding another Full router, save the existing Full router client CIDRs. Destination Only does not need client ranges.</p></section>'
+        hero = body+selector+'<section class="card"><p class="muted">برای جابه‌جایی IP کاربران یا ارسال مستقیم لیست مقصد، دسترسی REST روتر لازم است. برای تولید فایل ASN/CIDR و Fetch/Import هیچ IP، نام کاربری یا رمز روتر لازم نیست.</p></section>'
         body = f'''<section class="card"><h2>ساخت گروه جدید</h2>
         <form class="profile-editor" method="post" action="/admin/group/save">{csrf}
         <label class="profile-label">نام گروه<input name="name" placeholder="مثلاً VPN یا Germany" maxlength="70" required></label>
@@ -1822,15 +2212,23 @@ a:hover{text-decoration:underline}
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
         profiles += body
+        profiles='<section class="card"><h2 id="profiles-router-title"><span>پروفایل‌های روتر</span> · <span data-i18n-ignore>'+escape(meta['name'])+'</span></h2><p class="muted">پروفایل‌ها و دسترسی کاربران فقط برای همین روتر ذخیره می‌شوند.</p></section>'+profiles
+        if adding:
+            host,port,router_user='','443',''
+            tls_checked=True
         body = f'''<details class="card" id="router-connection" open>
           <summary>اتصال MikroTik و ساخت کانفیگ REST API</summary>
           <p class="muted">{escape(testmsg)}. یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.</p>
           <form id="router-connection-form" method="post" action="/admin/router" autocomplete="off">{csrf}
+            <input type="hidden" name="new_router" value="{1 if adding else 0}">
             <div class="grid">
+              <label>نام روتر<input name="router_name" value="{escape('' if adding else meta['name'])}" required></label>
+              <label>حالت روتر<select name="router_mode"><option value="full" {'selected' if adding or meta['mode']=='full' else ''}>Full Route Manager</option><option value="destination" {'selected' if not adding and meta['mode']=='destination' else ''}>Destination Lists Only</option></select></label>
+              <label>رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
               <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
-              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password"></label>
+              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if adding else ''}></label>
               <label>نام گروه REST API<input type="text" name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
               <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
               <label>IP مجاز پنل (CIDR)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
@@ -1847,7 +2245,7 @@ a:hover{text-decoration:underline}
             <p class="muted">در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.</p>
           </form>
         </details>'''
-        settings_panel = body
+        settings_panel = management+body+'<section class="card"><p class="muted">پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.</p><code>docker exec -it mikrotik-route-manager ems-list</code></section>'
         body = f'<section class="card"><div class="row"><h2>کاربران آنلاین ({len({s["principal"] for s in sessions})})</h2><span class="muted">هر نام کاربری یک ردیف</span></div><div class="online-list">'
         user_sessions = {}
         for sess in sessions:
@@ -1895,12 +2293,91 @@ a:hover{text-decoration:underline}
             body += '<tr><td>'+escape(time.strftime('%Y-%m-%d %H:%M',time.localtime(r['ts'])))+'</td><td>'+escape(r['actor'])+'</td><td>'+escape(r['target'])+'</td><td>'+escape(r['action'])+'</td></tr>'
         body += '</table></section>'
         audit_panel = body
-        tabs = [('online','کاربران آنلاین',online),('profiles','پروفایل‌ها',profiles),('users','دسترسی کاربران',users),('settings','تنظیمات اولیه',settings_panel),('backup','بکاپ',backup_panel),('audit','رویدادهای اخیر',audit_panel)]
-        buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false">'+label+'</button>' for k,label,_ in tabs)
-        panels = ''.join('<div data-admin-panel="'+k+'"'+(' hidden' if k!='online' else '')+'>'+content+'</div>' for k,_,content in tabs)
-        style = '<style>.admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.admin-tabs button{flex:1;min-width:110px}.admin-tabs button[aria-selected="true"]{outline:2px solid #70a4ff;outline-offset:2px}[data-admin-panel][hidden]{display:none!important}.online-route-buttons{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 14px}.online-route-buttons .online-route-button{width:auto;min-height:38px;padding:7px 12px;border-radius:10px;font-size:12px;flex:0 0 auto}.online-route-buttons .online-route-button.is-active{background:linear-gradient(120deg,#307ee2,#7958e3)!important;border:1px solid #98b1ff!important;color:#fff!important;opacity:1!important;box-shadow:0 0 0 2px rgba(112,164,255,.23);cursor:default}.online-user .chosen{margin-top:10px}</style>'
+        config=destination_config()
+        dest=f'<section class="card"><h2>Destination Lists · <span data-i18n-ignore>{escape(meta["name"])}</span></h2><p class="muted">IPv4 · Telegram official CIDR / RIPEstat ASN. پوشش کامل برنامه‌ها تضمین نمی‌شود. نام مشترک یا مستقل وارد کنید.</p><form method="post" action="/admin/destinations/save">{csrf}'
+        for key,(label,asns,suggest) in destination_catalog().items():
+            checked='checked' if key in config else ''
+            source=', '.join('AS'+str(n) for n in asns) or 'Official CIDR'
+            dest+=f'<div class="permission-record"><label><input type="checkbox" name="enable_{key}" value="1" data-saved-list="{escape(config.get(key,""))}" {checked}> {escape(label)} · {escape(source)}</label><input name="list_{key}" list="router-lists" value="{escape(config.get(key,suggest))}" maxlength="64" placeholder="DST-VPN"></div>'
+        interval=setting('destination_interval','24')
+        auto='checked' if setting('destination_auto','0')=='1' else ''
+        dest+='<datalist id="destination-lists">'+''.join('<option value="'+escape(n)+'">' for n in known_lists)+'</datalist>'
+        dest=dest.replace('list="router-lists"','list="destination-lists"')
+        dest+=f'<label><input type="checkbox" name="auto" value="1" {auto}> بروزرسانی خودکار</label><label>ساعت<select name="interval">'+''.join(f'<option value="{n}" {"selected" if str(n)==interval else ""}>{n}</option>' for n in (6,12,24,48))+'</select></label>'
+        dest+='<div data-mapping-confirm hidden><label><input type="checkbox" name="confirm_mapping" value="1"> تغییر یا غیرفعال‌سازی سرویس و حذف Prefixهای قدیمی در لیست‌های همچنان فعال را تأیید می‌کنم.</label><p class="muted">Only previously managed prefixes in still-active lists may be removed. Inactive lists and manual entries are retained.</p></div><div class="profile-actions"><button>ذخیره مقصدها</button><button name="sync_now" value="1">Save &amp; Sync Now / ذخیره و اعمال</button></div><p class="muted">Save stores settings only; Sync Now writes to the selected router.</p></form>'
+        dest+=f'<details class="card"><summary>+ افزودن سرویس ASN دلخواه</summary><form method="post" action="/admin/destinations/custom">{csrf}<label>نام سرویس<input name="service_name" maxlength="70" required placeholder="Amazon / Ubuntu / Company"></label><label>ASN<input name="asns" required placeholder="AS12345, AS67890"></label><label>Address List<input name="address_list" list="destination-lists" required maxlength="64" placeholder="DST-COMPANY"></label><button>افزودن سرویس</button><p class="muted">سرویس جدید ابتدا غیرفعال است؛ سپس آن را تیک بزنید و ذخیره کنید.</p></form></details>'
+        last=int(setting('destination_last','0'))
+        stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(last)) if last else '—'
+        state=setting('destination_state','success' if last else 'pending')
+        status_labels={'success':'Success / موفق','failed':'Failed / ناموفق','pending':'Saved, not applied / ذخیره شده، اعمال نشده','running':'Running / در حال اجرا'}
+        attempt=int(setting('destination_attempt','0'))
+        attempted=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(attempt)) if attempt else '—'
+        dest+=f'<section class="card" id="destination-result"><h3>Sync Result / نتیجه همگام‌سازی</h3><p role="status">{escape(status_labels.get(state,state))}</p><p>Last attempt / آخرین تلاش: {escape(attempted)} · Last success / آخرین موفقیت: {escape(stamp)}</p>'
+        try:
+            result=json.loads(setting('destination_status','{}'))
+        except (ValueError,TypeError):
+            result={}
+        if last and isinstance(result,dict):
+            added=int(result.get('added',0));removed=int(result.get('removed',0));total=int(result.get('prefixes',0))
+            dest+='<p class="muted">Last verified successful result / نتیجه آخرین همگام‌سازی موفق</p>'
+            dest+=f'<table><tr><th>Address List</th><th>Added / اضافه</th><th>Removed / حذف</th><th>Unchanged / بدون تغییر</th><th>Desired total / مجموع</th></tr><tr><th>Total / کل</th><td>{added}</td><td>{removed}</td><td>{max(0,total-added)}</td><td>{total}</td></tr>'
+            for list_name,counts in sorted(result.get('lists',{}).items()):
+                n=int(counts['prefixes']);a=int(counts['added']);d=int(counts['removed'])
+                dest+=f'<tr><td>{escape(list_name)}</td><td>{a}</td><td>{d}</td><td>{max(0,n-a)}</td><td>{n}</td></tr>'
+            dest+='</table>'
+        if state=='failed':
+            dest+='<p role="alert">'+escape(setting('destination_error','Sync failed'))+'</p>'
+        dest+=f'<form method="post" action="/admin/destinations/sync">{csrf}<button>Sync Now</button></form></section></section>'
+        tabs = [('online','کاربران آنلاین',online+users),('profiles','پروفایل‌ها',profiles),('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','بکاپ و رویدادها',backup_panel+audit_panel)]
+        if meta['mode']=='destination':
+            tabs=[('destinations','Destination Lists',dest),('settings','تنظیمات روتر',settings_panel),('backup','رویدادها',audit_panel)]
+        export_panel=f'<section class="card"><h2>File Exports (.rsc)</h2><p class="muted">بدون دسترسی REST یا ثبت روتر. فایل عمومی فقط شامل Prefix و نام Address List است. از HTTPS معتبر استفاده کنید.</p><form method="post" action="/admin/feeds/save">{csrf}<label>نام فایل<input name="feed_name" placeholder="DST-VPN" required maxlength="64"></label>'
+        for key,(label,asns,suggest) in destination_catalog().items():
+            export_panel+=f'<div class="permission-record"><label><input type="checkbox" name="feed_enable_{key}" value="1"> {escape(label)}</label><input name="feed_list_{key}" value="{escape(suggest)}" maxlength="64"></div>'
+        export_panel+='<label><input type="checkbox" name="publish" value="1"> انتشار عمومی فایل و بروزرسانی خودکار هر ۲۴ ساعت</label><button>ذخیره فایل</button></form></section>'
+        for row in feed_rows():
+            name=row['name']
+            path='/exports/'+name+'.rsc'
+            stamp=time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(row['last_success'])) if row['last_success'] else '—'
+            export_panel+=f'<section class="card"><h3>{escape(name)}.rsc</h3><p class="muted">{escape(row["status"])} · {escape(stamp)}</p>'
+            if row['enabled']:
+                export_panel+=f'<p><a href="{path}">{path}</a></p><form method="post" action="/admin/feeds/disable">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button class="secondary">توقف انتشار</button></form>'
+            export_panel+=f'<form method="post" action="/admin/feeds/generate">{csrf}<input type="hidden" name="feed_name" value="{escape(name)}"><button>Generate Now</button></form></section>'
+        tabs.append(('exports','File Exports',export_panel))
+        if adding:
+            tabs=[('settings','افزودن روتر',settings_panel)]
+        buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false"><span>'+label+'</span>'+(' · <span data-i18n-ignore>'+escape(meta['name'])+'</span>' if k=='profiles' else '')+'</button>' for k,label,_ in tabs)
+        panels = ''.join('<div data-admin-panel="'+k+'"'+(' hidden' if k!=tabs[0][0] else '')+'>'+content+'</div>' for k,_,content in tabs)
+        style = '<style>.router-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.router-actions form{margin:0;padding:0;display:inline-flex}.router-actions .router-action{display:inline-flex;align-items:center;justify-content:center;min-height:36px;width:auto;padding:7px 12px;border:1px solid #6889b5;border-radius:8px;background:#27496d;color:#fff;text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap;line-height:1.4;cursor:pointer}.router-actions .router-action:hover{background:#35608c}.router-actions .danger-btn{background:#8c3041;border-color:#bf6170}.router-actions .danger-btn:hover{background:#aa4052}.router-action:focus-visible{outline:2px solid #70a4ff;outline-offset:2px}[data-current-router] a[aria-current="true"]{outline:2px solid #70a4ff;outline-offset:2px}.admin-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 18px}.admin-tabs button{flex:1;min-width:110px}.admin-tabs button[aria-selected="true"]{outline:2px solid #70a4ff;outline-offset:2px}[data-admin-panel][hidden]{display:none!important}.online-route-buttons{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 14px}.online-route-buttons .online-route-button{width:auto;min-height:38px;padding:7px 12px;border-radius:10px;font-size:12px;flex:0 0 auto}.online-route-buttons .online-route-button.is-active{background:linear-gradient(120deg,#307ee2,#7958e3)!important;border:1px solid #98b1ff!important;color:#fff!important;opacity:1!important;box-shadow:0 0 0 2px rgba(112,164,255,.23);cursor:default}.online-user .chosen{margin-top:10px}</style>'
         self.send_html(render(hero+style+'<nav class="admin-tabs" aria-label="Admin sections">'+buttons+'</nav>'+panels,'مدیریت'))
 
+
+def sync_worker(rid,destinations=False):
+    with router_scope(rid), ROUTER_LOCK:
+        try:
+            if rid not in {r['id'] for r in routers()}: return
+            if not setting('router_user') or not setting('router_pass'): return
+            if destinations:
+                if setting('destination_auto','0')=='1' and destination_config():
+                    due=setting('destination_pending','0')=='1' or time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600
+                    if due and time.time()-int(setting('destination_attempt','0'))>=300:
+                        sync_destinations()
+            elif router_meta()['mode']=='full':
+                reconcile_all()
+        except Exception:
+            # Never print REST credentials or upstream response bodies.
+            pass
+
+def poll_loop():
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as routes, concurrent.futures.ThreadPoolExecutor(max_workers=2) as destinations:
+        pending={}
+        while True:
+            for r in routers():
+                for kind,pool in ((False,routes),(True,destinations)):
+                    key=(r['id'],kind)
+                    if key not in pending or pending[key].done():
+                        pending[key]=pool.submit(sync_worker,r['id'],kind)
+            time.sleep(30)
 
 def run():
     init_db()
@@ -1909,6 +2386,7 @@ def run():
     server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
     print(f'EMS Route Manager listening on {HOST}:{PORT}',flush=True)
     threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
+    threading.Thread(target=feed_loop, daemon=True, name='destination-exports').start()
     server.serve_forever()
 
 def option_ids_from_lists(names):
@@ -2036,7 +2514,7 @@ def cli(argv):
             cx.execute('UPDATE options SET is_default=1 WHERE id=?',(row['id'],))
         print('Default for NEW users:',args.list)
     elif args.command=='add-option':
-        if not args.name.strip() or not VALID_LIST.fullmatch(args.list): parser.error('invalid name or list')
+        if not args.name.strip() or not VALID_LIST.fullmatch(args.list) or args.list in destination_reserved(): parser.error('invalid name or list')
         with db() as cx:
             row = cx.execute('SELECT id FROM groups WHERE name=?',(args.group,)).fetchone()
             if row: gid=row['id']
