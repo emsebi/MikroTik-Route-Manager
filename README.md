@@ -117,6 +117,7 @@ Screenshots from the running application with isolated example data, not a live 
 ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
 ![Profile management](docs/screenshots/current/admin-profiles.png)
 ![Destination Lists](docs/screenshots/current/admin-destinations.png)
+![File Exports](docs/screenshots/current/admin-exports.png)
 ![Router setup and script generator](docs/screenshots/current/admin-settings.png)
 ![Backup and restore](docs/screenshots/current/admin-backup.png)
 ![First setup](docs/screenshots/current/setup.png)

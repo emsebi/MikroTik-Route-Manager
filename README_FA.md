@@ -100,6 +100,7 @@ RouterOS 7.9+ supports HTTP REST via `www`. In the router form select HTTP (REST
 ![کاربران آنلاین و دکمه‌های مسیر فعال](docs/screenshots/current/admin-online-fa.png)
 ![مدیریت پروفایل‌ها](docs/screenshots/current/admin-profiles-fa.png)
 ![لیست مقصدها](docs/screenshots/current/admin-destinations-fa.png)
+![خروجی فایل](docs/screenshots/current/admin-exports-fa.png)
 ![تنظیمات و تولید اسکریپت](docs/screenshots/current/admin-settings-fa.png)
 ![بکاپ و بازیابی](docs/screenshots/current/admin-backup.png)
 ![راه‌اندازی اولیه](docs/screenshots/current/setup.png)
