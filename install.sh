@@ -100,8 +100,29 @@ change_port() {
   rm -f "$backup"
   show_url
 }
+build_app() {
+  local log
+  log="$(mktemp)"
+  if docker compose -p "$PROJECT" build route-manager 2>&1 | tee "$log"; then
+    rm -f "$log"
+    return 0
+  fi
+  if grep -Eqi '403|429|denied|failed to resolve source metadata|failed to fetch|registry-1\.docker\.io' "$log"; then
+    echo 'Primary registry unavailable; trying Docker Official Images on Amazon ECR.'
+    rm -f "$log"
+    docker compose -p "$PROJECT" build --build-arg PYTHON_BASE=public.ecr.aws/docker/library/python:3.12-alpine route-manager
+    return
+  fi
+  rm -f "$log"
+  return 1
+}
 install_app() {
   ensure_checkout
+  if [[ -f .env ]]; then
+    echo 'Existing configuration detected; using the update path without resetting data.'
+    update_app
+    return
+  fi
   if [[ ! -f .env ]]; then
     if docker container inspect mikrotik-route-manager >/dev/null 2>&1; then echo 'Existing Route Manager container found. Do not replace it with a fresh installation.'; exit 1; fi
     local port
@@ -110,7 +131,7 @@ install_app() {
     echo 'Fresh installation: create the administrator password in the web panel.'
     echo 'Restrict the published port to trusted clients before starting the service.'
   fi
-  docker compose -p "$PROJECT" build route-manager
+  build_app
   echo 'Open /login for administrator access. Existing accounts are preserved.'
   docker compose -p "$PROJECT" up -d --no-build
   show_url
@@ -118,8 +139,14 @@ install_app() {
 update_app() {
   [[ -f "$ROOT/.env" ]] || { echo 'Install first.'; exit 1; }
   ensure_checkout
-  git pull --ff-only origin main
-  docker compose -p "$PROJECT" up -d --build
+  if ! git pull --ff-only origin main; then
+    echo 'Git update failed. Existing data and local changes were preserved.' >&2
+    git status --short >&2
+    echo 'Review local tracked changes or branch divergence before retrying Update.' >&2
+    return 1
+  fi
+  build_app
+  docker compose -p "$PROJECT" up -d --no-build
   show_url
 }
 reset_app() {

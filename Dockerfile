@@ -1,5 +1,6 @@
 # Python stdlib + SQLite only: no pip packages, no Nginx, no separate DB.
-FROM python:3.12-alpine
+ARG PYTHON_BASE=python:3.12-alpine
+FROM ${PYTHON_BASE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data BIND=0.0.0.0 PORT=8080
 WORKDIR /app
 COPY --chmod=644 app.py ems_list.py destination_lists.py feed_exports.py /app/
