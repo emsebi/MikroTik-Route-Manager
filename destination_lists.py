@@ -119,7 +119,26 @@ def desired_lists(config, loader=prefixes, catalog=None):
         desired[name].update(values)
     return dict(desired)
 
-def sync(config, request, loader=prefixes, catalog=None, allow_remove=True):
+def owner_comment(value, marker):
+    return isinstance(value,str) and (value==marker or value.startswith(marker+' | '))
+
+def annotated_comment(marker, sources):
+    """Deterministic bounded UTF-8 comment, preserving the ownership marker."""
+    parts=[]
+    for asn,label in sorted(set(sources),key=lambda p:(p[0],p[1].casefold(),p[1])):
+        label=' '.join(''.join(c if c.isprintable() else ' ' for c in label).split())
+        part='AS'+str(asn)+(' '+label if label else '')
+        if part not in parts:
+            parts.append(part)
+    if not parts:
+        return marker
+    suffix=' | '+'; '.join(parts)
+    raw=(marker+suffix).encode('utf-8')
+    if len(raw)>240:
+        return raw[:237].decode('utf-8',errors='ignore').rstrip()+'...'
+    return raw.decode('utf-8')
+
+def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comments=None):
     """Add and verify before removing stale owned static entries.
     Only configured lists are reconciled; disabling/renaming a list never deletes it.
     """
@@ -137,21 +156,29 @@ def sync(config, request, loader=prefixes, catalog=None, allow_remove=True):
         except ValueError:
             return row.get('list'),None
     def owned(row):
-        return row.get('comment')==MARKER and str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')
+        return owner_comment(row.get('comment'),MARKER) and str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')
     old=read()
     wanted={(name,ip) for name,ips in desired.items() for ip in ips}
     # Dynamic entries are not persistent; do not assume they cover a desired prefix.
     stable={key(row) for row in old if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
+    comments=comments or {}
     added=removed=0
     stats={name:{'added':0,'removed':0,'prefixes':len(ips)} for name,ips in desired.items()}
     for name,ip in sorted(wanted-stable):
-        request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':MARKER})
+        request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':comments.get((name,ip),MARKER)})
         added+=1
         stats[name]['added']+=1
     verified=read()
     stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(stable):
         raise RuntimeError('New prefixes not verified; previous entries retained')
+    # Update annotations in place only for managed static records.
+    # An incomplete snapshot must not overwrite previously complete annotations.
+    if allow_remove:
+        for row in verified:
+            note=comments.get(key(row))
+            if note and owned(row) and row.get('.id') and row.get('comment')!=note:
+                request('PATCH','ip/firewall/address-list/'+row['.id'],{'comment':note})
     for row in verified:
         if allow_remove and row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
             request('DELETE','ip/firewall/address-list/'+row['.id'])
@@ -161,4 +188,6 @@ def sync(config, request, loader=prefixes, catalog=None, allow_remove=True):
     final_stable={key(row) for row in final if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(final_stable) or (allow_remove and any(row.get('list') in desired and owned(row) and key(row) not in wanted for row in final)):
         raise RuntimeError('Final Address List verification failed')
+    if allow_remove and any(owned(row) and key(row) in comments and row.get('comment')!=comments[key(row)] for row in final):
+        raise RuntimeError('Managed prefix comment verification failed')
     return {'added':added,'removed':removed,'prefixes':len(wanted),'lists':stats}
