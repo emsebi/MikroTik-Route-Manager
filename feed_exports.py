@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import ipaddress
+from destination_lists import annotated_comment
 from pathlib import Path
 
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
@@ -18,10 +19,16 @@ def name(value):
         raise ValueError('Use letters, digits, underscore or hyphen for the file name')
     return value
 
-def render(feed, desired):
+def ros_string(value):
+    """ASCII source, UTF-8 bytes in the RouterOS string, no script interpolation."""
+    return '"' + ''.join(chr(b) if 32<=b<=126 and b not in (34,36,92) else '\\%02X'%b
+                         for b in value.encode('utf-8')) + '"'
+
+def render(feed, desired, provenance=None):
     # A single feed owns its own static records; other feeds, REST records and
     # manual/dynamic/disabled records are never removed.
     tag = 'EMS-FEED:' + name(feed)
+    provenance=provenance or {}
     if not desired:
         raise ValueError('Empty feed')
     validated = {}
@@ -40,25 +47,38 @@ def render(feed, desired):
     # Use an independent dictionary of wanted prefixes and add all entries
     # before stale cleanup. Do not delete anything if any add fails.
     lines = ['# EMS Route Manager / RouterOS 7',
-             '# Import only from your trusted HTTPS server.',
+             '# Import only from a trusted server on an isolated network or HTTPS.',
              '{',
-             '  :local wanted [:toarray ""]']
+             '  :local wanted [:toarray ""]',
+             '  :local notes [:toarray ""]',
+             '  :local ownerTag '+ros_string(tag),
+             '  :local ownerPrefix '+ros_string(tag+' | ')]
     for lst, nets in sorted(validated.items()):
         for net in nets:
             ip = address(net)
             key = lst + '|' + ip
+            note=annotated_comment(tag,provenance.get((lst,str(net)),()))
+            quoted=ros_string(note)
+            if note!=tag:
+                lines.append(f'  :set ($notes->"{key}") {quoted}')
             lines += [
                 f'  :set ($wanted->"{key}") true',
                 f'  :if ([:len [/ip firewall address-list find where list="{lst}" and address="{ip}" and dynamic=no and disabled=no]] = 0) do={{',
-                f'    /ip firewall address-list add list="{lst}" address="{ip}" comment="{tag}"',
+                f'    /ip firewall address-list add list="{lst}" address="{ip}" comment={quoted}',
                 '  }',
             ]
     for lst, nets in sorted(validated.items()):
         lines += [
-            f'  :foreach id in=[/ip firewall address-list find where list="{lst}" and comment="{tag}" and dynamic=no and disabled=no] do={{',
+            f'  :foreach id in=[/ip firewall address-list find where list="{lst}" and dynamic=no and disabled=no] do={{',
             '    :local ip [/ip firewall address-list get $id address]',
             f'    :local key ("{lst}|" . $ip)',
-            '    :if (($wanted->$key) != true) do={ /ip firewall address-list remove $id }',
+            '    :local oldNote [/ip firewall address-list get $id comment]',
+            '    :if (($oldNote = $ownerTag) || ([:pick $oldNote 0 [:len $ownerPrefix]] = $ownerPrefix)) do={',
+            '      :if (($wanted->$key) != true) do={ /ip firewall address-list remove $id } else={',
+            '        :local newNote ($notes->$key)',
+            '        :if (([:typeof $newNote] = "str") && ($oldNote != $newNote)) do={ /ip firewall address-list set $id comment=$newNote }',
+            '      }',
+            '    }',
             '  }',
         ]
     lines += ['}', '']
