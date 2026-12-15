@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """EMS Route Manager: small self-service multi-address-list panel.
-Only Python standard library. RouterOS 7 HTTPS REST API backend.
+Only Python standard library. RouterOS 7 HTTP/HTTPS REST API backend.
 """
 import argparse
 import contextvars
@@ -1538,7 +1538,7 @@ document.addEventListener('click', function(event) {
        !['read','write'].includes(role)) {
       output.value='';
       const field=!validHost?'host':!Number.isInteger(port)||port<1||port>65535?'port':!nameRE.test(group)?'api_group':!nameRE.test(username)?'username':!password||/[\r\n]/.test(password)?'password':!validCIDR?'api_source':'api_role';
-      const messages={host:['IP یا DNS روتر معتبر نیست.','Enter a valid router IP or DNS name.'],port:['پورت HTTPS باید بین ۱ تا ۶۵۵۳۵ باشد.','Enter a valid HTTPS port (1–65535).'],api_group:['نام گروه API معتبر نیست.','Enter a valid API group name.'],username:['نام کاربر API معتبر نیست.','Enter a valid API username.'],password:['برای تولید اسکریپت، رمز API را مجدداً در همین فرم وارد کنید.','Re-enter the API password to generate the script.'],api_source:['IP مجاز پنل را با CIDR وارد کنید؛ مثلاً 192.168.1.10/32.','Enter the allowed panel IP in CIDR format, e.g. 192.168.1.10/32.'],api_role:['نوع دسترسی API را انتخاب کنید.','Select the API access level.']};
+      const messages={host:['IP یا DNS روتر معتبر نیست.','Enter a valid router IP or DNS name.'],port:['پورت REST باید بین ۱ تا ۶۵۵۳۵ باشد.','Enter a valid REST port (1–65535).'],api_group:['نام گروه API معتبر نیست.','Enter a valid API group name.'],username:['نام کاربر API معتبر نیست.','Enter a valid API username.'],password:['برای تولید اسکریپت، رمز API را مجدداً در همین فرم وارد کنید.','Re-enter the API password to generate the script.'],api_source:['IP مجاز پنل را با CIDR وارد کنید؛ مثلاً 192.168.1.10/32.','Enter the allowed panel IP in CIDR format, e.g. 192.168.1.10/32.'],api_role:['نوع دسترسی API را انتخاب کنید.','Select the API access level.']};
       report(...messages[field]);
       const invalid=get(field);if(invalid && invalid.focus)invalid.focus();
       return;
@@ -2608,7 +2608,7 @@ a:hover{text-decoration:underline}
         # A single source of truth for RouterOS connection and copyable bootstrap.
         # Never render the stored router password back into HTML.
         script_group = setting('router_api_group','ems-route-group')
-        script_source = setting('router_allow_source','') or default_panel_source()
+        script_source = '' if adding else setting('router_allow_source',default_panel_source())
         script_policy = setting('router_api_policy','write')
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
@@ -2633,7 +2633,7 @@ a:hover{text-decoration:underline}
               <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if adding else ''}></label>
               <label>نام گروه REST API<input type="text" name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
               <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
-              <label>IP مجاز پنل (CIDR)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
+              <label>IP مجاز پنل (CIDR، اختیاری)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
             </div>
             <p id="router-http-warning" class="muted" {'hidden' if scheme!='http' else ''}>HTTP: only on an isolated management network or encrypted tunnel; API credentials are not encrypted by HTTP. / HTTP فقط در شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده؛ رمز API در HTTP رمزنگاری نمی‌شود.</p>
             <details id="router-tls-options" {'hidden' if scheme=='http' else ''}><summary>Advanced HTTPS settings / تنظیمات پیشرفته HTTPS</summary>
