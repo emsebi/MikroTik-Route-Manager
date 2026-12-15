@@ -172,7 +172,7 @@ def run_writes(request, jobs, workers=1, progress=None):
             if progress:
                 progress(offset+len(batch),total)
 
-def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comments=None, workers=1, progress=None):
+def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comments=None, workers=1, progress=None, detailed=False):
     """Add and verify before removing stale owned static entries.
     Only configured lists are reconciled; disabling/renaming a list never deletes it.
     """
@@ -232,4 +232,11 @@ def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comm
         raise RuntimeError('Final Address List verification failed')
     if allow_remove and any(owned(row) and key(row) in comments and row.get('comment')!=comments[key(row)] for row in final):
         raise RuntimeError('Managed prefix comment verification failed')
-    return {'added':added,'removed':removed,'prefixes':len(wanted),'lists':stats}
+    result={'added':added,'removed':removed,'prefixes':len(wanted),'lists':stats}
+    if detailed:
+        # Count the final read, not the number of attempted writes.
+        result.update(updated=len(patches),unchanged=len(wanted)-added,
+                      verified_prefixes=len(wanted & final_stable),
+                      router_records=sum(1 for row in final if row.get('list') in desired),
+                      managed_records=sum(1 for row in final if row.get('list') in desired and owned(row)))
+    return result
