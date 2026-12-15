@@ -49,7 +49,7 @@ On Linux with Docker Engine and Compose v2:
 curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh && sudo bash ems-install.sh
 ```
 
-Menu: Install, Update, Reset administrator, Show settings, Change web port. Choose the host LAN bind address and port (default 8088). Open `http://SERVER_IP:8088/login` for administrator setup; fresh installs create the admin password in the web interface (username admin). No default password. Existing volume and accounts are preserved. For container console management, run `ems-list` or `docker exec -it mikrotik-route-manager ems-list`. See [Persian full guide](README_FA.md) for additional deployment notes and [manual installation](docs/INSTALL.md).
+Menu: Install, Update, Reset administrator, Show settings, Change web port. Choose only the web port (default 8088). The installer publishes on all IPv4 interfaces (`0.0.0.0`). Restrict the port to trusted clients before starting. Open `http://SERVER_IP:8088/login` to create the administrator password in the web interface (username admin). Configure routers from the web panel. Existing bind settings, volume and accounts are preserved. For a specific LAN address or loopback, set `PANEL_BIND` explicitly in `.env`. For container console management, run `ems-list` or `docker exec -it mikrotik-route-manager ems-list`. See [Persian full guide](README_FA.md) for additional deployment notes and [manual installation](docs/INSTALL.md).
 
 ## Router management and security
 
