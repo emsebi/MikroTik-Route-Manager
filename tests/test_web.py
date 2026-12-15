@@ -142,7 +142,13 @@ class WebTest(unittest.TestCase):
                 'host':host,'port':'443','username':'ems-api','password':'test-secret','cidrs':cidrs,'router_mode':mode,
                 'new_router':'1' if new else '0'})
         with mock.patch.object(app,'router_request',return_value=[]):
-            self.assertIn('Registered Routers',self.opener.open(self.url+'/admin?new=1').read().decode())
+            draft=self.opener.open(self.url+'/admin?router=main&new=1#settings').read().decode()
+            self.assertIn('Registered Routers',draft)
+            self.assertIn('data-admin-panel="add-router"',draft)
+            self.assertIn('data-cancel-add-router href="/admin?router=main#settings"',draft)
+            for tab in ('online','profiles','destinations','settings','backup'):
+                self.assertIn('data-admin-tab="'+tab+'" aria-selected="false" href="/admin?router=main#'+tab+'"',draft)
+            self.assertEqual(len(app.routers()),1)
             with self.assertRaises(urllib.error.HTTPError) as failure:
                 router('Second','192.0.2.2','10.10.2.0/24',True)
             self.assertIn('Set the existing router client ranges',failure.exception.read().decode())

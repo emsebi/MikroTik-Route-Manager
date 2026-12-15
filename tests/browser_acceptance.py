@@ -62,6 +62,33 @@ with sync_playwright() as p:
             expect(page.locator('[data-admin-panel="profiles"]')).to_be_visible()
             page.locator('[data-admin-tab="destinations"]').click()
             expect(page.locator('[data-admin-panel="destinations"]')).to_be_visible()
+        # Add-router draft must not trap the administrator or change the current router.
+        def open_add_router():
+            page.locator('a[href*="new=1"]').click()
+            expect(page.locator('[data-admin-panel="add-router"]')).to_be_visible()
+            expect(page.locator('[data-admin-tab="add-router"]')).to_have_attribute('aria-selected','true')
+            draft=page.locator('#router-connection-form')
+            expect(draft.locator('[name=new_router]')).to_have_value('1')
+            expect(draft.locator('[name=host]')).to_have_value('')
+            draft.locator('[name=router_name]').fill('Unsaved draft')
+            return draft
+        existing_tabs=page.locator('[data-admin-tab]').evaluate_all('(nodes)=>nodes.map(n=>n.dataset.adminTab)')
+        for tab in existing_tabs:
+            open_add_router()
+            expect(page.locator('[data-admin-tab="'+tab+'"]')).to_be_visible()
+            page.locator('[data-admin-tab="'+tab+'"]').click()
+            page.wait_for_url('**/admin?router=main#'+tab)
+            expect(page.locator('[data-admin-panel="'+tab+'"]')).to_be_visible()
+            expect(page.locator('[data-admin-panel="add-router"]')).to_have_count(0)
+        open_add_router()
+        page.screenshot(path=str(OUT/'add-router-navigation.png'),full_page=True)
+        page.locator('[data-cancel-add-router]').first.click()
+        page.wait_for_url('**/admin?router=main#settings')
+        expect(page.locator('#router-connection-form [name=new_router]')).to_have_value('0')
+        expect(page.locator('#router-connection-form [name=router_name]')).to_have_value('Acceptance router')
+        expect(page.locator('#router-connection-form [name=host]')).to_have_value('route-fixture')
+        expect(page.locator('tr').filter(has_text='Unsaved draft')).to_have_count(0)
+        page.locator('[data-admin-tab="destinations"]').click()
         # Seed verified snapshots in disposable database: no external provider dependency.
         subprocess.run(['docker','exec','mikrotik-route-manager','python','-c',
             "import app,time,json; a=app.UNIFIED_APP; app.unified.ensure(a); c=app.admin_db(); cx=c.__enter__(); cx.executemany('INSERT OR REPLACE INTO unified_asn_cache(asn,prefixes,fetched,provider) VALUES(?,?,?,?)',[(15169,json.dumps(['8.8.8.0/24']),int(time.time()),'fixture'),(32934,json.dumps(['157.240.0.0/16']),int(time.time()),'fixture')]); c.__exit__(None,None,None)"],check=True)
