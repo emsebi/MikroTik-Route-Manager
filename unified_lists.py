@@ -7,10 +7,12 @@ import secrets
 import threading
 import time
 import urllib.parse
+from contextlib import contextmanager
 import destination_lists as dst
 import feed_exports as feeds
 
 LOCK = threading.RLock()
+BUSY = set()
 TELEGRAM = (62041, 59930, 44907)
 CACHE_TTL = 300
 
@@ -153,6 +155,8 @@ def save(a,lid,label,address,router,sources,filename,auto):
     # Validate canonical stored rows too (not just HTML input).
     sources=validate_sources([x[0] for x in sources],[','.join(map(str,x[1])) for x in sources])
     with LOCK:
+        if lid in BUSY:
+            raise ValueError('This list is updating; try again after it completes')
         current=get(a,lid) if lid else None
         if not lid:
             lid=secrets.token_hex(16)
@@ -179,6 +183,8 @@ def save(a,lid,label,address,router,sources,filename,auto):
 
 def change(a,lid,action):
     with LOCK:
+        if lid in BUSY:
+            raise ValueError('This list is updating; try again after it completes')
         row=get(a,lid)
         if action=='delete':
             with a.admin_db() as cx:
@@ -252,9 +258,37 @@ def collect(a,asns):
         wanted.update(ips)
     return wanted,errors,missing,detail
 
-def update(a,lid):
+def queue(a,lid):
     with LOCK:
         row=get(a,lid)
+        if lid in BUSY or row['status']=='Queued':
+            return
+        if row['paused']:
+            raise ValueError('Resume this list first')
+        if not row['router'] and not row['filename']:
+            raise ValueError('Choose a router or enable file publication')
+        with a.admin_db() as cx:
+            cx.execute("UPDATE unified_destinations SET status='Queued' WHERE id=?",(lid,))
+
+@contextmanager
+def job(a,lid):
+    with LOCK:
+        row=get(a,lid)
+        if lid in BUSY:
+            raise ValueError('This list is already updating')
+        BUSY.add(lid)
+    try:
+        yield row
+    finally:
+        with LOCK:
+            BUSY.discard(lid)
+
+def recover(a):
+    with a.admin_db() as cx:
+        cx.execute("UPDATE unified_destinations SET status='Queued' WHERE status='Updating' AND paused=0")
+
+def update(a,lid):
+    with job(a,lid) as row:
         if row['paused']:
             raise ValueError('Resume this list first')
         if not row['router'] and not row['filename']:
@@ -310,14 +344,15 @@ def loop(a):
         try:
             now=time.time()
             for row in rows(a):
-                if not row['paused'] and row['auto'] and (row['router'] or row['filename']) and now-row['last_success']>=86400 and now-row['attempted']>=300:
+                due=row['status']=='Queued' or (row['auto'] and now-row['last_success']>=86400 and now-row['attempted']>=300)
+                if not row['paused'] and (row['router'] or row['filename']) and due:
                     try:
                         update(a,row['id'])
                     except Exception:
                         pass
         except Exception:
             pass
-        time.sleep(30)
+        time.sleep(5)
 
 def download_script(base,filename):
     filename=feeds.name(filename)
@@ -373,8 +408,8 @@ def render(a,csrf,base,selected=''):
                 +'<label><input type="checkbox" name="publish" value="1" data-unified-publish '+('checked' if data['filename'] else '')+'> Publish RSC / انتشار فایل</label>'
                 +'<label data-unified-filename '+('' if data['filename'] else 'hidden')+'>File name / نام فایل (.rsc)<input name="filename" maxlength="64" '+('required ' if data['filename'] else '')+'value="'+esc(data['filename'])+'"></label>'
                 +'<label><input type="checkbox" name="auto" value="1" '+('checked' if data['auto'] else '')+'> Auto update every 24h / بروزرسانی خودکار</label>'
-                +'<button>Save / ذخیره</button></form>')
-    out='<section class="card"><h2>Destination Lists</h2><p class="muted">One definition: router, RSC publication or both. / یک تعریف برای روتر، فایل یا هر دو. IPv4 ASN prefixes; not exact application coverage.</p><details class="card"><summary>+ New Destination List / لیست جدید</summary>'+form()+'</details></section>'
+                +'<div class="profile-actions"><button>Save / ذخیره</button><button name="update_now" value="1">Save &amp; Update Now</button></div></form>')
+    out='<section class="card"><h2>Destination Lists</h2><p class="muted">One definition: router, RSC publication or both. / یک تعریف برای روتر، فایل یا هر دو. IPv4 ASN prefixes; not exact application coverage. Shared ASN cache: 5 min. Update Now queues a job; refresh to see its result.</p><p><a href="#destinations" data-unified-refresh>Refresh status / بروزرسانی وضعیت</a></p><details class="card"><summary>+ New Destination List / لیست جدید</summary>'+form()+'</details></section>'
     for row in entries:
         result=json.loads(row['result'])
         stats=result.get('router',{})
