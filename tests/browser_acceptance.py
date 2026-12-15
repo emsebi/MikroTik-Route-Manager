@@ -49,6 +49,18 @@ with sync_playwright() as p:
         expect(row).to_contain_text('Connected')
         expect(row).to_contain_text('CHR-fixture')
         assert API not in page.content()
+        # A regular browser must reach the root page without administrator cookies.
+        guest=browser.new_context()
+        visitor=guest.new_page()
+        response=visitor.goto(BASE+'/',timeout=12000)
+        assert response.status==200 and visitor.url==BASE+'/'
+        expect(visitor.locator('a[href="/login"]')).to_be_visible()
+        expect(visitor.locator('form[action="/login"]')).to_have_count(0)
+        expect(visitor.locator('main')).to_contain_text('اتصال فعالی')
+        visitor.goto(BASE+'/admin',timeout=12000)
+        assert visitor.url==BASE+'/login'
+        expect(visitor.locator('form[action="/login"]')).to_be_visible()
+        guest.close()
         # Explicit regeneration reuses stored password; ordinary page never exposes it.
         page.locator('#router-connection-form [data-save-generate]').click()
         expect(page.locator('#router-script-output')).to_be_visible()
@@ -136,6 +148,13 @@ with sync_playwright() as p:
         page.goto(BASE+'/admin?router=main#settings')
         expect(page.locator('tr').filter(has_text='Acceptance router')).to_contain_text('FIXTURE-ROUTER')
         assert context.request.get(BASE+'/exports/acceptance.rsc').ok
+        guest=browser.new_context()
+        visitor=guest.new_page()
+        response=visitor.goto(BASE+'/',timeout=12000)
+        assert response.status==200 and visitor.url==BASE+'/'
+        expect(visitor.locator('form[action="/login"]')).to_have_count(0)
+        expect(visitor.locator('a[href="/login"]')).to_be_visible()
+        guest.close()
         print('Fresh installer, first login, HTTP REST, combined save/script, clipboard, identity, ASN list, RSC and restart persistence passed.')
     except Exception:
         page.screenshot(path=str(OUT/'failure.png'),full_page=True)

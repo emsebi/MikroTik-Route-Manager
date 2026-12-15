@@ -294,6 +294,51 @@ class WebTest(unittest.TestCase):
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'VPN1'})
 
+    def test_user_home_and_admin_login_do_not_wait_for_destination_sync(self):
+        # A long destination sync holds the same router lock as the user page.
+        ready=threading.Event()
+        release=threading.Event()
+        def background_update():
+            with app.router_scope('main'), app.ROUTER_LOCK:
+                ready.set()
+                release.wait(timeout=15)
+        worker=threading.Thread(target=background_update,daemon=True)
+        worker.start()
+        self.assertTrue(ready.wait(2))
+        try:
+            with self.opener.open(self.url+'/',timeout=3) as response:
+                self.assertEqual(response.geturl(),self.url+'/')
+                html=response.read().decode()
+            self.assertIn('Router update in progress',html)
+            self.assertIn('href="/login"',html)
+            self.assertNotIn('action="/login"',html)
+            with mock.patch.object(app,'router_request',return_value=[]):
+                self.assertIn('router-connection-form',self.post('/login',{'username':'admin','password':'web-testing-strong-password'}))
+            self.opener.open(self.url+'/logout',timeout=3).close()
+            csrf=hmac.new(self.server.csrf_key,b'user:127.0.0.1',hashlib.sha256).hexdigest()
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post('/select-profile',{'csrf':csrf,'group_id':'1'})
+            self.assertEqual(err.exception.code,503)
+            self.assertIn('Profile not changed',err.exception.read().decode())
+        finally:
+            release.set()
+            worker.join(timeout=3)
+        sessions=[{'principal':'ppp:TEST','ip':'127.0.0.1','name':'TEST','kind':'OpenVPN / PPP'}]
+        with mock.patch.object(app,'active_sessions',return_value=sessions), mock.patch.object(app,'reconcile_session',return_value={'added':[],'removed':[],'unmanaged_overlap':[]}):
+            page=self.opener.open(self.url+'/',timeout=5).read().decode()
+            self.assertIn('data-public-ip-panel="initial"',page)
+            self.assertNotIn('action="/login"',page)
+
+    def test_homepage_outside_registered_client_ranges_still_renders(self):
+        app.save_router_meta('Full router','10.20.30.0/24',{'router_host':'192.0.2.1','router_user':'fixture','router_pass':'fixture'})
+        page=self.opener.open(self.url+'/',timeout=3).read().decode()
+        self.assertIn('No matching connection or client range',page)
+        self.assertIn('href="/login"',page)
+        self.assertNotIn('action="/login"',page)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/select-profile',{'group_id':'1'})
+        self.assertEqual(err.exception.code,400)
+
     def test_user_homepage_is_not_admin_login(self):
         # A configured system never redirects the user landing page to admin login.
         with self.opener.open(self.url+'/',timeout=5) as response:
