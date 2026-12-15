@@ -14,9 +14,9 @@ A standalone RouterOS 7 web panel for switching VPN/PPP and HotSpot user routes 
 curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh && sudo bash ems-install.sh
 ```
 
-**English:** Select Install, choose the web port (8088 by default), open the displayed URL and create your admin password. The first login opens router settings. Enter the router IP, port and dedicated account (the default username is `ems-route-api`); generate the script, copy it into WinBox Terminal once, then select **Save & Check**. If the account and service are already ready, skip the script. New connections offer HTTP REST (RouterOS 7.9+, port 80) as the simple option; use it only in an isolated management network or encrypted tunnel. HTTPS, CA, fingerprint, router mode and account source restrictions are in Advanced settings. Existing routers keep their configured protocol.
+**English:** Select Install, choose the web port (8088 by default), open the displayed URL and create your admin password. The first login opens router settings. Enter the router IP, port and dedicated account (the default username is `ems-route-api`); select **Save & Generate Script**, copy it into WinBox Terminal once, then select **Test Connection**. If the account and service are already ready, skip the script. New connections offer HTTP REST (RouterOS 7.9+, port 80) as the simple option; use it only in an isolated management network or encrypted tunnel. HTTPS, CA, fingerprint, router mode and account source restrictions are in Advanced settings. Existing routers keep their configured protocol.
 
-**فارسی:** Install را انتخاب کنید و پورت وب (پیش‌فرض 8088) را بدهید. آدرس نمایش‌داده‌شده را باز و رمز مدیر را تعیین کنید. اولین ورود مستقیماً به تنظیمات روتر می‌رود. IP، پورت و حساب اختصاصی روتر را وارد کنید (نام کاربری پیشنهادی `ems-route-api`). اسکریپت را یک‌بار در WinBox Terminal اجرا کنید و «ذخیره و بررسی اتصال» را بزنید؛ اگر سرویس و حساب آماده‌اند نیازی به اجرای اسکریپت نیست. روش ساده HTTP (RouterOS 7.9 به بالا، پورت 80) فقط برای شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده است. HTTPS، گواهی، Fingerprint، نوع روتر و محدودیت IP در تنظیمات پیشرفته هستند. ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
+**فارسی:** Install را انتخاب کنید و پورت وب (پیش‌فرض 8088) را بدهید. آدرس نمایش‌داده‌شده را باز و رمز مدیر را تعیین کنید. اولین ورود مستقیماً به تنظیمات روتر می‌رود. IP، پورت و حساب اختصاصی روتر را وارد کنید (نام کاربری پیشنهادی `ems-route-api`). «ذخیره و تولید اسکریپت» را بزنید، اسکریپت را یک‌بار در WinBox Terminal اجرا کنید و سپس Test Connection را بزنید؛ اگر سرویس و حساب آماده‌اند نیازی به اجرای اسکریپت نیست. روش ساده HTTP (RouterOS 7.9 به بالا، پورت 80) فقط برای شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده است. HTTPS، گواهی، Fingerprint، نوع روتر و محدودیت IP در تنظیمات پیشرفته هستند. ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
 
 ## Three independent ways to use EMS / سه روش مستقل استفاده
 
@@ -25,7 +25,7 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 | RouterOS REST account | Required | Required | Not required |
 | Online users, per-user permissions, route profiles | Yes | — | — |
 | Direct destination Address List updates | Yes | Yes | — |
-| Downloadable .rsc feeds | Independent export tab | Independent export tab | Yes |
+| Downloadable .rsc feeds | Unified Destination Lists | Unified Destination Lists | Yes |
 | Non-overlapping client CIDRs | Required for multiple Full routers | Not required | Not required |
 
 ### 1. User route switching / مدیریت مسیر کاربران
@@ -41,23 +41,19 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 
 **فارسی:** کاربران با IP واقعی نشست شناسایی می‌شوند و بدون ورود مجدد می‌توانند پروفایل مجاز خود را تغییر دهند. مدیر می‌تواند پروفایل‌ها، پیش‌فرض‌ها و دسترسی‌ها را برای هر روتر مستقل تعریف کند و IP داخلی و اینترنتی کاربر نمایش داده می‌شود. قوانین Routing، NAT و Mangle باید از قبل روی روتر تنظیم شده باشند.
 
-### 2. Destination Address Lists (ASN/CIDR) / لیست مقصدها
+## Unified Destination Lists / مدیریت یکپارچه لیست مقصد
 
-Select a router, enable desired services, enter an existing or new list name, then **Save & Sync Now**. Services can share a list such as DST-VPN or have separate lists. The panel supports Telegram official CIDRs, WhatsApp/Meta (AS32934), YouTube/Google (AS15169/AS36040), WeChat/Tencent (AS132203/AS45090) and custom named services with multiple ASNs.
+Create one definition per Address List: display name, RouterOS list name, optional target router (or None), multiple named ASN rows, optional **Publish RSC** with a unique file name, and auto-update every 24h. **Save & Update Now** queues a job; refresh status to see counts and result. The same validated IPv4 snapshot drives direct updates and file output. A five-minute shared ASN cache avoids repeated lookups. Telegram uses AS62041, AS59930 and AS44907 instead of requiring its website. RIPEstat failures are retried and an alternate RIPEstat host is attempted; a failed ASN does not delete old router prefixes, and the previous complete file remains available. Manual, disabled, dynamic and other-owned router entries are not removed. ASN coverage is not an exact application classifier.
 
-Choose automatic updates every 6, 12, 24 or 48 hours, or Sync Now manually. Results show the last attempt and success, additions, removals, unchanged and desired prefix totals per list. The panel adds and verifies desired records before removing stale owned records in still-active lists. Manual/dynamic/disabled entries and inactive lists are not deleted. IPv4 only; an ASN covers other services of the same network too, so it is not an exact application classifier.
+برای هر Address List یک تعریف با نام، نام لیست در میکروتیک، روتر اختیاری، چند ردیف ASN، تیک انتشار و نام فایل بسازید. بدون روتر هم فایل تولید می‌شود. **Save & Update Now** در صف قرار می‌گیرد؛ وضعیت و تعداد Prefixها را با Refresh ببینید. تلگرام نیز از ASNهای ذکرشده دریافت می‌شود. در خطا، حذف رکوردهای قبلی متوقف می‌شود و آخرین فایل معتبر حفظ می‌شود. فایل با HTTP پیش‌فرض و اسکریپت دانلود/Import و Scheduler قابل کپی است؛ فقط در شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده استفاده کنید. برای HTTPS می‌توان PANEL_PUBLIC_URL را تنظیم کرد.
 
-**ASN Library:** Search the built-in selection of 16 common networks by provider or ASN. Add an entry to the selected router's custom services, then enable it and save/sync. Custom definitions can be edited; to delete, uncheck the service and save first. Deleting the definition does not directly delete RouterOS records or change existing independent file snapshots. For other networks, look up the ASN in [RIPEstat](https://stat.ripe.net/) and add it manually. The library is curated, not an exhaustive live registry.
+Migration: existing router definitions are grouped by their address-list names; single-list export URLs are retained. Historical multi-list files remain in a separate compatibility section within the same tab, so their URLs and multi-list contents are not silently split. Pausing/deleting a definition unpublishes its file but leaves existing router entries intact. Do not have separate direct and file writers manage the same actual Address List on the same router. Back up the entire private data volume before upgrades.
 
-**فارسی:** سرویس‌های آماده و ASN سفارشی را برای هر روتر انتخاب کنید؛ همگام‌سازی دستی یا خودکار و گزارش تعداد Prefixها در پنل موجود است. رکوردهای دستی و Dynamic حفظ می‌شوند.
+مهاجرت خودکار: تعریف‌های قبلی روترها بر اساس نام Address List گروه‌بندی می‌شوند؛ فایل‌های تک‌لیستی نام قبلی را حفظ می‌کنند. فایل‌های چندلیستی قدیمی برای حفظ URL و محتوا در بخش سازگاری همان تب باقی می‌مانند. توقف و حذف تعریف، رکوردهای موجود روتر را حذف نمی‌کند. قبل از آپدیت از Volume کامل بکاپ خصوصی بگیرید.
 
-### 3. File Exports — no REST account required / تولید فایل بدون REST
+Router onboarding: **Save & Generate Script** stores the form and returns the script on an explicitly authenticated request. A stored API password can be reused; it is not shown on normal settings pages. After running the script, select **Test Connection**. Identity, model, RouterOS version, uptime, CPU load and the last connection check appear in the router table. Health probes run every 60 seconds; reload to see the latest result.
 
-Choose a unique filename, services and list names, and explicitly enable publishing. Generate Now refreshes the .rsc file; enabled feeds refresh automatically every 24 hours. Each card shows status, prefix count, file size and timestamps. The last valid file remains available when the upstream source fails. Stop Publishing removes the file from disk and disables downloads and refresh; Resume restores generation with the saved configuration. Delete removes the saved definition as well. A stopped/deleted export does **not** remove entries already imported into MikroTik.
-
-Each router can independently download the feed using a trusted HTTPS endpoint. See the [copy-ready RouterOS script and scheduler](examples/routeros-fetch-scheduler.rsc) and [full guide](docs/ROUTEROS-FEED.md). Never import an executable file from an untrusted source. Keep each feed/list under a single owner; do not combine direct REST and independent file writers for the same list.
-
-**فارسی:** بدون نیاز به دسترسی روتر، فایل RSC با نام و لیست دلخواه تولید کنید. فایل هر ۲۴ ساعت به‌روز می‌شود؛ توقف انتشار فایل را حذف می‌کند اما رکوردهای قبلاً Import شده را پاک نمی‌کند.
+تعریف روتر با یک دکمه ذخیره و اسکریپت تولید می‌شود؛ بعد از اجرای اسکریپت Test Connection را بزنید. نام واقعی Identity، مدل، نسخه، Uptime، CPU و وضعیت اتصال در جدول روترها نمایش داده می‌شوند. بررسی دوره‌ای در سرور هر ۶۰ ثانیه انجام می‌شود.
 
 ## Installation & maintenance / نصب و نگهداری
 
@@ -75,9 +71,9 @@ Menu: Install, Update, Reset administrator, Show settings, Change web port. Choo
 
 ### Simple HTTP REST / اتصال ساده بدون گواهی
 
-RouterOS 7.9+ supports HTTP REST via `www`. In the router form select HTTP (REST / www), set the existing or chosen HTTP port (default 80), enter a dedicated account, generate one script, run it in WinBox Terminal, and save. No CA or fingerprint is required. Leave the optional source field blank if access restrictions are managed separately; existing service restrictions and firewall rules are not modified. HTTP Basic authentication is not encrypted: use only an isolated management/test network or a trusted encrypted tunnel, never an exposed WAN. HTTPS remains available and existing routers retain their configured protocol; no automatic downgrade occurs.
+RouterOS 7.9+ supports HTTP REST via `www`. In the router form select HTTP (REST / www), set the existing or chosen HTTP port (default 80), enter a dedicated account, select Save & Generate Script, run it in WinBox Terminal, and test the connection. No CA or fingerprint is required. Leave the optional source field blank if access restrictions are managed separately; existing service restrictions and firewall rules are not modified. HTTP Basic authentication is not encrypted: use only an isolated management/test network or a trusted encrypted tunnel, never an exposed WAN. HTTPS remains available and existing routers retain their configured protocol; no automatic downgrade occurs.
 
-در RouterOS 7.9 یا بالاتر، روش HTTP (REST / www) را در پنل انتخاب کنید، پورت سرویس (پیش‌فرض 80) و حساب اختصاصی را وارد کنید، یک اسکریپت تولید و در WinBox اجرا کنید و ذخیره بزنید. نیازی به CA یا Fingerprint نیست. در صورت مدیریت جداگانه محدودیت‌ها، فیلد IP مجاز را خالی بگذارید؛ فایروال و محدودیت موجود سرویس تغییر نمی‌کنند. HTTP رمزنگاری ندارد؛ فقط در شبکه مدیریتی ایزوله یا داخل تونل رمزنگاری‌شده استفاده شود، نه اینترنت عمومی. HTTPS همچنان قابل انتخاب است و ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
+در RouterOS 7.9 یا بالاتر، روش HTTP (REST / www) را در پنل انتخاب کنید، پورت سرویس (پیش‌فرض 80) و حساب اختصاصی را وارد کنید، ذخیره و تولید اسکریپت را بزنید، در WinBox اجرا کنید و اتصال را تست کنید. نیازی به CA یا Fingerprint نیست. در صورت مدیریت جداگانه محدودیت‌ها، فیلد IP مجاز را خالی بگذارید؛ فایروال و محدودیت موجود سرویس تغییر نمی‌کنند. HTTP رمزنگاری ندارد؛ فقط در شبکه مدیریتی ایزوله یا داخل تونل رمزنگاری‌شده استفاده شود، نه اینترنت عمومی. HTTPS همچنان قابل انتخاب است و ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
 
 ### HTTPS REST / اتصال رمزنگاری‌شده
 
@@ -103,7 +99,6 @@ Screenshots from the running application with isolated example data, not a live 
 ![Online users — one-click active profile buttons](docs/screenshots/current/admin-online.png)
 ![Profile management](docs/screenshots/current/admin-profiles.png)
 ![Destination Lists](docs/screenshots/current/admin-destinations.png)
-![File Exports](docs/screenshots/current/admin-exports.png)
 ![Router setup and script generator](docs/screenshots/current/admin-settings.png)
 ![Backup and restore](docs/screenshots/current/admin-backup.png)
 ![First setup](docs/screenshots/current/setup.png)
