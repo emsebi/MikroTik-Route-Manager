@@ -33,7 +33,13 @@ docker compose up -d --build
 
 برای دسترسی کاربران بیرون از LAN، فقط از مسیر VPN یا HTTPS با پروکسی مطمئن استفاده کنید. وب پیش‌فرض پنل HTTP است و برای ورود مدیر روی شبکه غیرقابل‌اعتماد مناسب نیست.
 
-## ۳) دستورات سمت RouterOS 7
+## ۳) راه‌اندازی با یک اسکریپت / Single RouterOS bootstrap script
+
+در پنل Admin > MikroTik connection، مشخصات اتصال و پورت فعلی HTTPS را وارد کنید، Generate Script را بزنید و کل اسکریپت را در WinBox Terminal اجرا کنید. مقدار `EMS TLS fingerprint` را از ترمینال معتبر در فیلد Fingerprint پنل قرار دهید و ذخیره کنید. اگر گواهی تغییر کند اتصال تا تأیید اثر انگشت جدید متوقف می‌شود. روش جایگزین: وارد کردن CA عمومی PEM در همان پنل. گواهی و محدودیت IP موجود سرویس حفظ می‌شود؛ پورت انتخابی اعمال می‌شود. حساب API به IP پنل محدود می‌شود ولی فایروال نیز ضروری است.
+
+Enter the existing HTTPS port and dedicated account in the web form, generate one script, run it in trusted WinBox Terminal, then copy its SHA-256 fingerprint into the panel and save. Pinning verifies the certificate before sending credentials. Existing service certificates and source restrictions are preserved. For manual deployments only, the following commands remain available:
+
+### روش دستی اختیاری / Optional manual setup
 
 یک کاربر اختصاصی برای API با منبع دسترسی محدود بسازید؛ به جای مقادیر نمونه، IP واقعی فرستنده درخواست و رمز قوی را بگذارید:
 
@@ -45,7 +51,7 @@ docker compose up -d --build
 
 سرویس `www-ssl` از API کلاسیک `api-ssl:8729` **متفاوت** است؛ REST از `https://ROUTER_IP:443/rest` استفاده می‌کند. `www-ssl` نباید روی WAN برای عموم باز باشد. محدودیت IP در `user` به‌تنهایی جای Firewall مناسب را نمی‌گیرد. آدرس `SOURCE_IP` در Docker Bridge ممکن است IP میزبان Docker باشد و روی RouterOS Container معمولاً IP VETH است.
 
-برای اعتبارسنجی TLS، نام/IP آدرس روتر باید با گواهی سازگار باشد و CA آن داخل کانتینر مورداعتماد باشد. اگر CA اختصاصی دارید، فایل PEM را در مسیر `/data/router-ca.pem` قرار دهید و `MIKROTIK_CA_BUNDLE=/data/router-ca.pem` را از ابتدا در Compose تنظیم کنید. گزینه خاموش‌کردن اعتبارسنجی صرفاً برای **لابراتوار محدود** است.
+برای اعتبارسنجی TLS، نام/IP آدرس روتر باید با گواهی سازگار باشد و CA آن داخل کانتینر مورداعتماد باشد. اگر CA اختصاصی دارید، PEM عمومی را در فیلد CA همان روتر در پنل وارد کنید؛ یا از اثر انگشت تأییدشده استفاده کنید. گزینه خاموش‌کردن اعتبارسنجی صرفاً برای **لابراتوار محدود** است.
 
 ## ۴) انجام همان تنظیمات با یک فرمان از ترمینال
 
