@@ -236,6 +236,16 @@ class WebTest(unittest.TestCase):
                 'api_role':'read','api_source':'10.8.1.5/32'})
         self.assertEqual(app.setting('router_pass'),'secret-save-test')
         self.assertEqual(app.setting('router_api_policy'),'read')
+        # HTTP ignores unrelated stale TLS fields and preserves the router password.
+        with mock.patch.object(app,'router_request',return_value=[]):
+            self.post('/admin/router',{'csrf':csrf,'host':'10.55.0.1','port':'80',
+                'username':'ems-api','password':'','api_group':'ems-rest-api',
+                'api_role':'write','api_source':'','scheme':'http','ca_pem':'not-a-ca','tls_pin':'invalid'})
+            self.assertEqual(app.setting('router_scheme'),'http')
+            self.assertEqual(app.get_router_config(),('10.55.0.1',80))
+            self.assertEqual(app.setting('router_pass'),'secret-save-test')
+            page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('id="router-tls-options" hidden',page)
 
     def test_user_home_shows_active_route_and_allows_one_tap_switch(self):
         """VPN user sees the route page first; a fixed default stays selected."""
