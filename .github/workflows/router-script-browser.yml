@@ -1,89 +1,49 @@
 name: Router script browser regression
 on:
+  pull_request:
+    paths: ['app.py', 'unified_lists.py', 'install.sh', 'compose.yaml', 'Dockerfile', 'tests/routeros_fixture.py', 'tests/browser_acceptance.py', '.github/workflows/router-script-browser.yml']
   push:
-    paths: ['app.py', '.github/workflows/router-script-browser.yml']
+    branches: [main]
+    paths: ['app.py', 'unified_lists.py', 'install.sh', 'compose.yaml', 'Dockerfile', 'tests/routeros_fixture.py', 'tests/browser_acceptance.py', '.github/workflows/router-script-browser.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t route-browser-test .
-      - run: docker run -d --name route-browser -p 127.0.0.1:18088:8080 -e ADMIN_PASSWORD=isolated-browser-test-123456 -e MIKROTIK_HOST=192.0.2.10 -e PANEL_API_SOURCE=192.0.2.20/32 route-browser-test
-      - run: curl --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18088/healthz
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fresh install with empty data volume and actual installer
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$RUNNER_TEMP/ems-clean-install"
+          cp -a "$GITHUB_WORKSPACE" "$root"
+          git -C "$root" remote set-url origin https://github.com/emsebi/MikroTik-Route-Manager.git
+          printf '1\n18088\n' | EMS_INSTALL_DIR="$root" bash "$root/install.sh"
+          curl --retry 15 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:18088/healthz
+      - name: Start isolated HTTP RouterOS fixture
+        run: |
+          docker run -d --name route-fixture --network ems-route-manager_default \
+            -v "$GITHUB_WORKSPACE/tests/routeros_fixture.py:/fixture.py:ro" \
+            --entrypoint python mikrotik-route-manager:0.2 /fixture.py
       - run: |
           python -m pip install playwright
           python -m playwright install chromium
-      - name: Verify browser tabs and generator
+      - name: Verify first-run setup, router and unified destination workflow
+        run: python tests/browser_acceptance.py
+      - name: Container diagnostics on failure
+        if: failure()
         run: |
-          python - <<'PY'
-          from playwright.sync_api import sync_playwright, expect
-          with sync_playwright() as p:
-              browser = p.chromium.launch(args=['--no-sandbox'])
-              context=browser.new_context(permissions=['clipboard-read','clipboard-write'])
-              page=context.new_page()
-              errors=[]
-              page.on('pageerror',lambda error: errors.append(str(error)))
-              page.goto('http://127.0.0.1:18088/login')
-              page.locator('#username').fill('admin')
-              page.locator('#password').fill('isolated-browser-test-123456')
-              page.locator('button[type=submit]').click()
-              page.wait_for_url('**/admin')
-              for lang in ('fa','en'):
-                  page.locator('[data-set-lang="'+lang+'"]').first.click()
-                  page.locator('[data-admin-tab="settings"]').click()
-                  expect(page.locator('#router-connection-form')).to_be_visible()
-                  assert page.locator('#router-connection-form [name=host]').input_value()=='192.0.2.10'
-                  assert page.locator('#router-connection-form [name=api_source]').input_value()=='192.0.2.20/32'
-                  page.locator('#router-connection-form [name=username]').fill('ems-api')
-                  page.locator('#router-connection-form [name=password]').fill('')
-                  page.locator('[data-generate-router-script]').click()
-                  status=page.locator('#router-script-status').inner_text()
-                  assert ('password' in status.lower()) if lang=='en' else ('رمز' in status)
-                  page.locator('#router-connection-form [name=password]').fill('Example-Only-1234')
-                  page.locator('[data-generate-router-script]').click()
-                  script=page.locator('#router-script-output').input_value()
-                  for piece in ('www-ssl','port=443','192.0.2.20/32','ems-api'):
-                      assert piece in script, piece
-                  page.locator('[data-copy-router-script]').click()
-                  assert page.evaluate('navigator.clipboard.readText()')==script
-                  page.locator('[data-admin-tab="online"]').click()
-                  expect(page.locator('#router-connection-form')).not_to_be_visible()
-              # Same router links must switch panels even when only the URL hash changes.
-              page.locator('[data-admin-tab="settings"]').click()
-              page.locator('[data-router-section="profiles"]').click()
-              expect(page.locator('[data-admin-panel="profiles"]')).to_be_visible()
-              expect(page.locator('#profiles-router-title')).to_contain_text('Router-01')
-              expect(page.locator('[data-admin-tab="profiles"]')).to_contain_text('Router-01')
-              page.locator('[data-admin-tab="settings"]').click()
-              page.locator('[data-router-section="destinations"]').click()
-              expect(page.locator('[data-admin-panel="destinations"]')).to_be_visible()
-              page.locator('[data-admin-tab="settings"]').click()
-              page.locator('[data-router-section="settings"]').click()
-              expect(page.locator('#router-connection-form')).to_be_visible()
-              # Seed two isolated routers in the disposable container, without real REST calls.
-              import subprocess
-              subprocess.run(['docker','exec','route-browser','python','-c',
-                  "import app; app.save_router_meta('Lab A','10.20.1.0/24',{'router_host':'192.0.2.10','router_port':'443','router_user':'','router_pass':''}); rid=app.save_router_meta('Lab B','10.20.2.0/24',{'router_host':'192.0.2.11','router_port':'443','router_user':'','router_pass':'test-only'},True); app.save_group('A-only',['SRC-A']); exec(\"with app.router_scope(rid):\\n app.save_settings(router_pass=''); app.save_group('B-only',['SRC-B'])\")"],check=True)
-              page.reload()
-              page.locator('[data-admin-tab="settings"]').click()
-              page.locator('tr').filter(has_text='Lab B').locator('[data-router-section="profiles"]').click()
-              expect(page.locator('#profiles-router-title')).to_contain_text('Lab B')
-              expect(page.locator('[data-admin-panel="profiles"]')).to_contain_text('B-only')
-              expect(page.locator('[data-admin-panel="profiles"]')).not_to_contain_text('A-only')
-              page.locator('[data-admin-tab="settings"]').click()
-              delete=page.locator('form[data-router-delete="Lab A"] button')
-              page.once('dialog',lambda d:d.dismiss())
-              delete.click()
-              expect(delete).to_be_visible()
-              page.once('dialog',lambda d:d.accept())
-              delete.click()
-              expect(page.locator('[data-current-router]')).to_contain_text('Lab B')
-              expect(page.locator('[data-current-router]')).not_to_contain_text('Lab A')
-              assert not errors, errors
-              print('Both languages: prefill, validation, generation, clipboard and tabs passed.')
-              browser.close()
-          PY
+          docker ps -a
+          docker logs --tail 60 mikrotik-route-manager || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clean-install-browser
+          path: browser-acceptance/
+          if-no-files-found: ignore
