@@ -80,6 +80,10 @@ if(output.value.includes('available-from=') || output.value.includes('/ip servic
 if(output.style.height!=='748px')throw new Error('Script textarea should resize');
 if(!output.value.includes('secret'+String.fromCharCode(92,36)))throw new Error('dollar not escaped');
 if(!output.value.includes(String.fromCharCode(92,34)+'test'))throw new Error('quote not escaped');
+values.scheme='http'; values.port='8080'; values.api_source='';
+listener({target});
+for(const part of ['where name="www"','port=8080 disabled=no','rest-api','name="ems-api"']) if(!output.value.includes(part))throw new Error('HTTP missing '+part);
+for(const part of ['/certificate','EMS TLS fingerprint','www-ssl','address=','available-from=']) if(output.value.includes(part))throw new Error('Unexpected HTTP script part '+part);
 """, encoding='utf-8')
             result = subprocess.run(
                 ['node', str(runner), str(script_path)],
