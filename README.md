@@ -67,6 +67,12 @@ Menu: Install, Update, Reset administrator, Show settings, Change web port. Choo
 
 **فارسی:** همین یک خط را روی سرور لینوکس اجرا کنید، Install و پورت وب را انتخاب کنید. از `http://SERVER_IP:8088/login` رمز مدیر را در مرورگر تعیین کنید. نصب روی تمام IPv4ها منتشر می‌شود؛ قبل از شروع دسترسی را محدود کنید. در صورت خطای Registry، نصب‌کننده Docker Official Images روی Amazon ECR را امتحان می‌کند. اطلاعات نصب قبلی حفظ می‌شوند.
 
+### Complete uninstall / clean reinstall — حذف کامل و نصب تمیز
+
+For a fresh start, follow the [complete uninstall and clean installation guide](docs/UNINSTALL.md). It documents how to remove the standalone container, its own data volume, image and checkout, then reinstall. **All panel data is permanently deleted; use Update instead if you need to preserve it.** Existing MikroTik entries remain unchanged.
+
+[راهنمای حذف کامل و نصب تمیز](docs/UNINSTALL.md) — حذف فقط اطلاعات همین پروژه، بدون حذف Docker، Portainer یا سایر کانتینرها.
+
 ## Router management and security / راه‌اندازی MikroTik
 
 ### Simple HTTP REST / اتصال ساده بدون گواهی

@@ -63,6 +63,10 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 
 در Docker از `docker exec -it mikrotik-route-manager ems-list` و در شل کانتینر RouterOS از `ems-list` برای مدیریت رمز و نمایش تنظیمات استفاده کنید. [راهنمای نصب دستی و Docker/RouterOS](docs/INSTALL.md)
 
+### حذف کامل و نصب تمیز
+
+برای حذف کانتینر، Volume اختصاصی، ایمیج و فایل‌های نصب و سپس نصب مجدد از صفر، [راهنمای حذف کامل و نصب تمیز](docs/UNINSTALL.md) را اجرا کنید. **تمام داده‌های پنل حذف می‌شوند.** برای حفظ اطلاعات از Update استفاده کنید. رکوردهای قبلی روتر و سایر کانتینرها دست‌نخورده باقی می‌مانند.
+
 ## تنظیم روتر و امنیت
 
 ### Simple HTTP REST / اتصال ساده بدون گواهی
