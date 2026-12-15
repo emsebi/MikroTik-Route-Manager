@@ -43,6 +43,7 @@ HOTSPOT_FRAME_ORIGINS = tuple(x.strip() for x in os.getenv('HOTSPOT_FRAME_ORIGIN
 SESSION_TTL = 8 * 3600
 DB_LOCK = threading.RLock()
 ROUTER_ID = contextvars.ContextVar('router_id', default='main')
+USER_READ_DEADLINE = contextvars.ContextVar('user_read_deadline', default=None)
 REGISTRY_LOCK = threading.RLock()
 ROUTER_LOCKS = {}
 LOCK_MAP_GUARD = threading.Lock()
@@ -767,6 +768,12 @@ class RouterNoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def router_request(method, path, payload=None, timeout=8):
+    deadline=USER_READ_DEADLINE.get()
+    if deadline is not None:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise TimeoutError('User page router lookup deadline exceeded')
+        timeout=min(timeout,remaining)
     router_user = setting('router_user')
     router_pass = setting('router_pass')
     if not router_user or not router_pass:
@@ -2153,7 +2160,11 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                             return self.user_status_page('روتر در حال بروزرسانی است؛ دوباره تلاش کنید. / Router update in progress; retry shortly.')
                         if self.request_scope(path)!=ROUTER_ID.get():
                             raise PermissionError('Router selection changed')
-                        return self.scoped_GET()
+                        deadline=USER_READ_DEADLINE.set(time.monotonic()+8)
+                        try:
+                            return self.scoped_GET()
+                        finally:
+                            USER_READ_DEADLINE.reset(deadline)
                 return self.scoped_GET()
         except (PermissionError, ValueError):
             if path=='/':
