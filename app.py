@@ -47,11 +47,22 @@ REGISTRY_LOCK = threading.RLock()
 ROUTER_LOCKS = {}
 LOCK_MAP_GUARD = threading.Lock()
 class ScopedLock:
-    def __enter__(self):
+    def lock_for_scope(self):
         with LOCK_MAP_GUARD:
-            lock=ROUTER_LOCKS.setdefault(ROUTER_ID.get(),threading.RLock())
+            return ROUTER_LOCKS.setdefault(ROUTER_ID.get(),threading.RLock())
+    def __enter__(self):
+        lock=self.lock_for_scope()
         lock.acquire()
         return lock
+    @contextmanager
+    def bounded(self,timeout=1.0):
+        lock=self.lock_for_scope()
+        acquired=lock.acquire(timeout=timeout)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                lock.release()
     def __exit__(self,*exc):
         ROUTER_LOCKS[ROUTER_ID.get()].release()
 ROUTER_LOCK=ScopedLock()
@@ -2120,17 +2131,35 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             return rid
         return 'main'
 
+    def user_status_page(self,message,code=200):
+        body=('<section class="card hero"><h1>انتخاب مسیر</h1>'
+              '<div class="warning-notice" role="status">'+escape(message)+'</div>'
+              '<p>IP فعلی: <code dir="ltr">'+escape(self.client_ip() or '—')+'</code></p>'
+              '<p><a class="pill" href="/">بررسی مجدد / Retry</a></p></section>')
+        return self.send_html(render(body),code)
     def do_GET(self):
         path=urllib.parse.urlsplit(self.path).path
         try:
             with router_scope(self.request_scope(path)):
                 if path in ('/','/hotspot/widget'):
-                    with ROUTER_LOCK:
+                    # Bulk ASN synchronization can hold the per-router lock for
+                    # minutes. Never leave a browser waiting for that lock.
+                    if path=='/' and setup_pending():
+                        return self.scoped_GET()
+                    with ROUTER_LOCK.bounded() as acquired:
+                        if not acquired:
+                            if path=='/hotspot/widget':
+                                return self.send_hotspot_widget('',False)
+                            return self.user_status_page('روتر در حال بروزرسانی است؛ دوباره تلاش کنید. / Router update in progress; retry shortly.')
                         if self.request_scope(path)!=ROUTER_ID.get():
                             raise PermissionError('Router selection changed')
                         return self.scoped_GET()
                 return self.scoped_GET()
         except (PermissionError, ValueError):
+            if path=='/':
+                return self.user_status_page('اتصال فعالی برای این دستگاه پیدا نشد. ابتدا VPN یا HotSpot را متصل کنید. / No matching connection or client range.')
+            if path=='/hotspot/widget':
+                return self.send_hotspot_widget('',False)
             return self.send_html(render('<p>IP یا روتر معتبر شناسایی نشد.</p>'),403)
 
     def scoped_GET(self):
@@ -2235,11 +2264,23 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         try:
             values=self.read_form()
             lifecycle=REGISTRY_LOCK if path in ('/admin/router','/admin/router/delete') else nullcontext()
-            lock=nullcontext() if path.startswith('/admin/lists/') else ROUTER_LOCK
-            with lifecycle, router_scope(self.request_scope(path,values)), lock:
-                if self.request_scope(path,values)!=ROUTER_ID.get():
-                    raise PermissionError('Router selection changed')
-                return self.scoped_POST(values)
+            with lifecycle, router_scope(self.request_scope(path,values)):
+                if path in ('/select-profile','/hotspot/select'):
+                    with ROUTER_LOCK.bounded() as acquired:
+                        if not acquired:
+                            if path=='/hotspot/select':
+                                return self.send_hotspot_widget('',False)
+                            return self.user_status_page('تغییر پروفایل انجام نشد؛ روتر در حال بروزرسانی است. / Profile not changed; router busy. Retry shortly.',503)
+                        if self.request_scope(path,values)!=ROUTER_ID.get():
+                            raise PermissionError('Router selection changed')
+                        return self.scoped_POST(values)
+                # Login/setup/logout and list definitions do not need the router
+                # write lock. In particular login must work during ASN updates.
+                lock=nullcontext() if path.startswith('/admin/lists/') or path in ('/login','/setup') else ROUTER_LOCK
+                with lock:
+                    if self.request_scope(path,values)!=ROUTER_ID.get():
+                        raise PermissionError('Router selection changed')
+                    return self.scoped_POST(values)
         except (PermissionError, ValueError) as exc:
             return self.send_html(render('<p>درخواست یا روتر معتبر نیست.</p><p>'+escape(exc)+'</p><a href="/admin">بازگشت</a>'),400)
 
