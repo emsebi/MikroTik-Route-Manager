@@ -19,6 +19,8 @@ services:
       # Only the trusted HotSpot status-page origin(s) may embed the route selector.
       HOTSPOT_FRAME_ORIGINS: ${HOTSPOT_FRAME_ORIGINS:-http://10.1.1.240}
       EMS_ACCESS_LOG: ${EMS_ACCESS_LOG:-false}
+      # Bounded concurrent destination writes; set 1 for low-powered routers.
+      EMS_DESTINATION_WORKERS: ${EMS_DESTINATION_WORKERS:-3}
     ports:
       - "${PANEL_BIND:-0.0.0.0}:${PANEL_PORT:-8088}:8080"
     volumes:
