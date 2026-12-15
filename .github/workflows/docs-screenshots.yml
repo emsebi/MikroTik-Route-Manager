@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['.github/workflows/docs-screenshots.yml']
   pull_request:
-    paths: ['app.py','destination_lists.py','feed_exports.py','.github/workflows/docs-screenshots.yml']
+    paths: ['app.py','destination_lists.py','feed_exports.py','unified_lists.py','.github/workflows/docs-screenshots.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -94,7 +94,7 @@ jobs:
                   page.locator('input[name=password]').fill('demo-only-password-12345')
                   page.locator('input[name=confirm]').fill('demo-only-password-12345')
                   page.locator('form[action="/setup"] button').click()
-                  page.wait_for_url('**/admin')
+                  page.wait_for_url('**/admin#settings')
                   page.locator('[data-set-lang=en]').first.click()
                   for tab,name in [('online','admin-online'),('profiles','admin-profiles'),('destinations','admin-destinations'),('exports','admin-exports'),('settings','admin-settings'),('backup','admin-backup')]:
                       page.locator('[data-admin-tab="'+tab+'"]').click()
