@@ -7,6 +7,7 @@ import contextvars
 import concurrent.futures
 import destination_lists as dst
 import feed_exports as feeds
+import unified_lists as unified
 import base64
 import getpass
 import hashlib
@@ -54,6 +55,12 @@ class ScopedLock:
     def __exit__(self,*exc):
         ROUTER_LOCKS[ROUTER_ID.get()].release()
 ROUTER_LOCK=ScopedLock()
+
+class UnifiedApp:
+    def __getattr__(self,key):
+        return globals()[key]
+
+UNIFIED_APP=UnifiedApp()
 
 @contextmanager
 def router_scope(rid):
@@ -317,6 +324,8 @@ def feed_loop():
     while True:
         try:
             for row in feed_rows():
+                if unified.managed_legacy(UNIFIED_APP,row['name']):
+                    continue
                 if row['enabled'] and time.time()-row['last_success']>=86400 and time.time()-row['attempt']>=900:
                     try: generate_feed(row['name'])
                     except Exception: pass
@@ -1692,6 +1701,51 @@ document.addEventListener('change', function(event){
   if(scriptBox)scriptBox.hidden=true;
 });
 
+
+document.addEventListener('click',function(event){
+  const btn=event.target.closest('[data-unified-add],[data-unified-add-preset],[data-unified-remove],[data-unified-copy]');
+  if(!btn)return;
+  if(btn.hasAttribute('data-unified-copy')){
+    const field=btn.closest('[data-copy-block]').querySelector('textarea');
+    field.select();
+    if(navigator.clipboard && navigator.clipboard.writeText)navigator.clipboard.writeText(field.value).catch(()=>document.execCommand('copy'));
+    else document.execCommand('copy');
+    return;
+  }
+  const form=btn.closest('[data-unified-form]');
+  const container=form.querySelector('[data-unified-sources]');
+  if(btn.hasAttribute('data-unified-remove')){
+    const row=btn.closest('[data-unified-asn]');
+    if(container.children.length>1)row.remove();
+    else for(const field of row.querySelectorAll('input'))field.value='';
+    return;
+  }
+  if(container.children.length>=32)return;
+  const preset=form.querySelector('[data-unified-preset]');
+  if(btn.hasAttribute('data-unified-add-preset')&&!preset.value)return;
+  const node=form.querySelector('[data-unified-template]').content.cloneNode(true);
+  if(btn.hasAttribute('data-unified-add-preset')){
+    node.querySelector('[name="asn_label"]').value=preset.selectedOptions[0].dataset.name;
+    node.querySelector('[name="asn_value"]').value=preset.value;
+    const empty=container.querySelector('[data-unified-asn]');
+    if(container.children.length===1 && empty && [...empty.querySelectorAll('input')].every(x=>!x.value))empty.remove();
+  }
+  container.append(node);
+});
+document.addEventListener('change',event=>{
+  if(!event.target.matches('[data-unified-publish]'))return;
+  const form=event.target.closest('[data-unified-form]');
+  form.querySelector('[data-unified-filename]').hidden=!event.target.checked;
+  form.querySelector('[name="filename"]').required=event.target.checked;
+});
+document.addEventListener('submit',event=>{
+  const form=event.target;
+  if(form.matches('[data-unified-delete]')&&!window.confirm('Delete definition and unpublish its file? Existing router entries remain. / حذف تعریف و فایل؛ رکوردهای روتر باقی می‌مانند.'))event.preventDefault();
+  if(form.matches('[data-unified-update]')){
+    const btn=form.querySelector('button');
+    if(btn){btn.disabled=true;btn.textContent='Updating… / در حال بروزرسانی';}
+  }
+});
 """
 
 def checkboxes(opts, selected, allowed=None):
@@ -1885,7 +1939,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
 
     def request_scope(self, path, form=None):
         rows=routers()
-        if path.startswith('/admin/feeds/') and not self.admin_name():
+        if (path.startswith('/admin/feeds/') or path.startswith('/admin/lists/')) and not self.admin_name():
             return 'main'
         if path.startswith('/admin'):
             if not self.admin_name():
@@ -1896,7 +1950,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 rid=form.get('router_id',[rows[0]['id'] if len(rows)==1 else ''])[0]
             if rid not in {r['id'] for r in rows}:
                 raise PermissionError('Choose a valid router')
-            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith('/admin/feeds/') and path not in ('/admin/router','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom','/admin/destinations/custom/edit','/admin/destinations/custom/delete','/admin/destinations/library'):
+            if form is not None and next(r for r in rows if r['id']==rid)['mode']=='destination' and not path.startswith(('/admin/feeds/','/admin/lists/')) and path not in ('/admin/router','/admin/router/test','/admin/router/delete','/admin/change-password','/admin/new-admin','/admin/destinations/save','/admin/destinations/sync','/admin/destinations/custom','/admin/destinations/custom/edit','/admin/destinations/custom/delete','/admin/destinations/library'):
                 raise PermissionError('Destination-only router')
             return rid
         if path in ('/','/hotspot/widget','/hotspot/select','/select-profile') and not setup_pending():
@@ -1925,9 +1979,11 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             match=re.fullmatch(r'/exports/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.rsc',path)
             if match:
                 name=match.group(1)
-                row=next((r for r in feed_rows() if r['name']==name and r['enabled']),None)
+                allowed=unified.publication(UNIFIED_APP,name)
+                if allowed is None:
+                    allowed=any(r['name']==name and r['enabled'] for r in feed_rows())
                 target=BASE/'exports'/(name+'.rsc')
-                if not row or not target.is_file():
+                if not allowed or not target.is_file():
                     return self.send_html('Feed not available',404)
                 try: data=target.read_bytes()
                 except FileNotFoundError: return self.send_html('Feed not available',404)
@@ -2019,7 +2075,8 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
         try:
             values=self.read_form()
             lifecycle=REGISTRY_LOCK if path in ('/admin/router','/admin/router/delete') else nullcontext()
-            with lifecycle, router_scope(self.request_scope(path,values)), ROUTER_LOCK:
+            lock=nullcontext() if path.startswith('/admin/lists/') else ROUTER_LOCK
+            with lifecycle, router_scope(self.request_scope(path,values)), lock:
                 if self.request_scope(path,values)!=ROUTER_ID.get():
                     raise PermissionError('Router selection changed')
                 return self.scoped_POST(values)
@@ -2089,6 +2146,25 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             actor = self.admin_name()
             if self.needs_password_change() and path != '/admin/change-password':
                 return self.password_setup_page()
+            if path.startswith('/admin/lists/'):
+                action=path.rsplit('/',1)[1]
+                lid=value('list_id')
+                if action=='save':
+                    sources=unified.validate_sources(values.get('asn_label',[]),values.get('asn_value',[]))
+                    unified.save(UNIFIED_APP,lid,value('label'),value('address'),value('target_router'),sources,
+                                 value('filename') if value('publish')=='1' else '',value('auto')=='1')
+                elif action=='update':
+                    unified.update(UNIFIED_APP,lid)
+                elif action in ('pause','resume','delete'):
+                    unified.change(UNIFIED_APP,lid,action)
+                else:
+                    raise ValueError('Unknown destination action')
+                return self.redirect('/admin?router='+ROUTER_ID.get()+'#destinations')
+            if unified.migrated(UNIFIED_APP):
+                if path.startswith('/admin/destinations/'):
+                    raise ValueError('Use the unified Destination Lists editor')
+                if path=='/admin/feeds/save' or (path.startswith('/admin/feeds/') and unified.managed_legacy(UNIFIED_APP,value('feed_name'))):
+                    raise ValueError('Use the unified Destination Lists editor')
             if path == '/admin/backup/download':
                 payload = json.dumps(export_profile_backup(),ensure_ascii=False,indent=2).encode('utf-8')
                 self.send_response(200)
@@ -2309,7 +2385,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             back='/admin?router='+ROUTER_ID.get()
             if path=='/admin/router' and values.get('new_router',['0'])[0]=='1':
                 back+='&new=1#settings'
-            elif path.startswith('/admin/destinations/'):
+            elif path.startswith(('/admin/destinations/','/admin/lists/')):
                 back+='#destinations'
             elif path.startswith('/admin/feeds/'):
                 back+='#exports'
@@ -2808,6 +2884,8 @@ a:hover{text-decoration:underline}
         stopped_cards=[]
         for row in feed_rows():
             name=row['name']
+            if unified.managed_legacy(UNIFIED_APP,name):
+                continue
             path='/exports/'+name+'.rsc'
             try: size=feed_path(name).stat().st_size
             except FileNotFoundError: size=0
@@ -2830,7 +2908,17 @@ a:hover{text-decoration:underline}
                 stopped_cards.append(feed_card)
         if stopped_cards:
             export_panel+='<details class="card"><summary>Stopped files / فایل‌های متوقف‌شده ('+str(len(stopped_cards))+')</summary>'+''.join(stopped_cards)+'</details>'
-        tabs.append(('exports','File Exports',export_panel))
+        if unified.migrated(UNIFIED_APP):
+            base=os.getenv('PANEL_PUBLIC_URL','').strip() or 'http://'+self.headers.get('Host','localhost:'+str(PORT))
+            new_dest=unified.render(UNIFIED_APP,csrf,base,meta['id'])
+            # Multi-address legacy files retain the original filename and lifecycle.
+            legacy=[r for r in feed_rows() if not unified.managed_legacy(UNIFIED_APP,r['name'])]
+            if legacy:
+                cards=export_panel[export_panel.index('</section>')+len('</section>'):]
+                new_dest+='<details class="card"><summary>Existing multi-list files / فایل‌های چندلیستی قدیمی</summary>'+cards+'</details>'
+            tabs=[(k,label,new_dest if k=='destinations' else panel) for k,label,panel in tabs]
+        else:
+            tabs.append(('exports','File Exports',export_panel))
         if adding:
             tabs=[('settings','افزودن روتر',settings_panel)]
         buttons = ''.join('<button type="button" data-admin-tab="'+k+'" aria-selected="false"><span>'+label+'</span>'+(' · <span data-i18n-ignore>'+escape(meta['name'])+'</span>' if k=='profiles' else '')+'</button>' for k,label,_ in tabs)
@@ -2845,6 +2933,7 @@ def sync_worker(rid,destinations=False):
             if rid not in {r['id'] for r in routers()}: return
             if not setting('router_user') or not setting('router_pass'): return
             if destinations:
+                if unified.migrated(UNIFIED_APP): return
                 if setting('destination_auto','0')=='1' and destination_config():
                     due=setting('destination_pending','0')=='1' or time.time()-int(setting('destination_last','0'))>=int(setting('destination_interval','24'))*3600
                     if due and time.time()-int(setting('destination_attempt','0'))>=300:
@@ -2869,12 +2958,14 @@ def poll_loop():
 def run():
     init_db()
     cleanup_disabled_feeds()
+    unified.migrate(UNIFIED_APP)
     server = ThreadingHTTPServer((HOST,PORT),Handler)
     server.cookie_key = session_secret()
     server.csrf_key = hmac.new(server.cookie_key,b'csrf',hashlib.sha256).digest()
     print(f'EMS Route Manager listening on {HOST}:{PORT}',flush=True)
     threading.Thread(target=poll_loop, daemon=True, name='routeros-sync').start()
-    threading.Thread(target=feed_loop, daemon=True, name='destination-exports').start()
+    threading.Thread(target=feed_loop, daemon=True, name='legacy-destination-exports').start()
+    threading.Thread(target=unified.loop,args=(UNIFIED_APP,),daemon=True,name='unified-destinations').start()
     server.serve_forever()
 
 def option_ids_from_lists(names):
