@@ -1604,6 +1604,8 @@ document.addEventListener('click', function(event) {
       '}'
     ];
     output.value=script.join(String.fromCharCode(10));
+    const scriptBox=document.getElementById('router-script-box');
+    if(scriptBox)scriptBox.hidden=false;
     output.style.height='auto';
     output.style.height=Math.min(1000,Math.max(420,output.scrollHeight+8))+'px';
     report('اسکریپت با همین IP، پورت، کاربر و رمز ساخته شد؛ ابتدا تنظیمات را بررسی کنید.','Script generated. Review the settings before applying.');
@@ -1668,10 +1670,25 @@ document.addEventListener('change', function(event){
   const plain=select.value==='http';
   if(tls)tls.hidden=plain;
   if(warning)warning.hidden=!plain;
+  const summary=document.getElementById('router-protocol-summary');
+  if(summary)summary.textContent=plain?'HTTP (REST / www)':'HTTPS (REST / www-ssl)';
+  const switchButton=document.getElementById('router-simple-switch');
+  if(switchButton)switchButton.hidden=plain;
   const port=form && form.querySelector('[name="port"]');
   if(port && (port.value==='443'||port.value==='80'))port.value=plain?'80':'443';
   const output=document.getElementById('router-script-output');
   if(output)output.value='';
+  const scriptBox=document.getElementById('router-script-box');
+  if(scriptBox)scriptBox.hidden=true;
+});
+document.addEventListener('click',function(event){
+  if(event.target.id!=='router-simple-switch')return;
+  const select=document.getElementById('router-scheme');
+  const form=document.getElementById('router-connection-form');
+  if(!select || !form)return;
+  select.value='http';
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+  form.querySelector('[name="port"]').value='80';
 });
 """
 
@@ -2022,7 +2039,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                     return self.first_setup_page(error=True)
                 if not created:
                     return self.redirect('/login')
-                return self.redirect('/admin',self.make_cookie('admin'))
+                return self.redirect('/admin#settings',self.make_cookie('admin'))
             if path == '/login':
                 if setup_pending():
                     return self.redirect('/setup')
@@ -2030,7 +2047,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 with admin_db() as cx:
                     r = cx.execute('SELECT password_hash FROM admins WHERE username=?',(username,)).fetchone()
                 if r and verify_password(password, r['password_hash']):
-                    return self.redirect('/admin', self.make_cookie(username))
+                    return self.redirect('/admin#settings' if not setting('router_user') else '/admin', self.make_cookie(username))
                 return self.login_page(error=True)
             if not hmac.compare_digest(value('csrf'), self.csrf_token()):
                 return self.send_html(render('<p>CSRF token invalid</p>'),403)
@@ -2483,7 +2500,8 @@ a:hover{text-decoration:underline}
             auditrows = [dict(r) for r in cx.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12')]
         host,port = get_router_config()
         router_user = setting('router_user')
-        scheme = 'http' if adding else setting('router_scheme','https')
+        fresh_router = adding or not router_user
+        scheme = 'http' if fresh_router else setting('router_scheme','https')
         tls_checked = setting('router_verify_tls','true').lower() in ('true','1','yes')
         ca_configured = bool(setting('router_ca_pem','')) and not adding
         pin_configured = setting('router_tls_pin','') if not adding else ''
@@ -2607,35 +2625,43 @@ a:hover{text-decoration:underline}
                      '<button type="submit" class="danger-btn" data-delete-group>حذف گروه</button></form></details>')
         # A single source of truth for RouterOS connection and copyable bootstrap.
         # Never render the stored router password back into HTML.
-        script_group = setting('router_api_group','ems-route-group')
-        script_source = '' if adding else setting('router_allow_source',default_panel_source())
-        script_policy = setting('router_api_policy','write')
+        script_group = 'ems-route-group' if fresh_router else setting('router_api_group','ems-route-group')
+        script_source = '' if fresh_router else setting('router_allow_source','')
+        script_policy = 'write' if fresh_router else setting('router_api_policy','write')
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
         profiles += body
         profiles='<section class="card"><h2 id="profiles-router-title"><span>پروفایل‌های روتر</span> · <span data-i18n-ignore>'+escape(meta['name'])+'</span></h2><p class="muted">پروفایل‌ها و دسترسی کاربران فقط برای همین روتر ذخیره می‌شوند.</p></section>'+profiles
-        if adding:
-            host,port,router_user='','80',''
+        if fresh_router:
+            host,port,router_user=('' if adding else host),'80','ems-route-api'
             tls_checked=True
+        multi_full = any(r['id'] != meta['id'] and r['mode']=='full' for r in registered) or (adding and any(r['mode']=='full' for r in registered))
+        router_name_default = f'Router-{len(registered)+1:02d}' if adding else meta['name']
         body = f'''<details class="card" id="router-connection" open>
           <summary>اتصال MikroTik و ساخت کانفیگ REST API</summary>
-          <p class="muted">{escape(testmsg)}. یک‌بار اطلاعات روتر را وارد کنید؛ همین اطلاعات برای ذخیره اتصال و تولید اسکریپت استفاده می‌شود.</p>
+          <p class="muted" role="status">{escape('ابتدا مشخصات روتر را تکمیل کنید. / Enter router details first.' if fresh_router else testmsg)}</p>
+          <p><strong>۱. مشخصات روتر / Router details</strong></p>
           <form id="router-connection-form" method="post" action="/admin/router" autocomplete="off">{csrf}
             <input type="hidden" name="new_router" value="{1 if adding else 0}">
             <div class="grid">
-              <label>نام روتر<input name="router_name" value="{escape('' if adding else meta['name'])}" required></label>
-              <label>حالت روتر<select name="router_mode"><option value="full" {'selected' if adding or meta['mode']=='full' else ''}>Full Route Manager</option><option value="destination" {'selected' if not adding and meta['mode']=='destination' else ''}>Destination Lists Only</option></select></label>
-              <label>رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
+              <label>نام روتر<input name="router_name" value="{escape(router_name_default)}" required></label>
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
-              <label>روش اتصال / Connection<select name="scheme" id="router-scheme"><option value="http" {'selected' if scheme=='http' else ''}>HTTP (REST / www)</option><option value="https" {'selected' if scheme=='https' else ''}>HTTPS (REST / www-ssl)</option></select></label>
               <label>پورت REST<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
-              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if adding else ''}></label>
+              <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if fresh_router else ''}></label>
+            </div>
+            <p class="muted" id="router-protocol-summary">{'HTTP (REST / www)' if scheme=='http' else 'HTTPS (REST / www-ssl)'}</p>
+            <button type="button" class="secondary" id="router-simple-switch" {'hidden' if scheme=='http' else ''}>اتصال ساده HTTP / Use simple HTTP</button>
+            <p id="router-http-warning" class="muted" {'hidden' if scheme!='http' else ''}>HTTP رمزنگاری ندارد؛ فقط شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده. / HTTP: isolated management network or encrypted tunnel only.</p>
+            <details id="router-advanced-options" {'open' if multi_full else ''}><summary>تنظیمات پیشرفته / Advanced settings</summary>
+            <div class="grid">
+              <label>روش اتصال / Connection<select name="scheme" id="router-scheme"><option value="http" {'selected' if scheme=='http' else ''}>HTTP (REST / www)</option><option value="https" {'selected' if scheme=='https' else ''}>HTTPS (REST / www-ssl)</option></select></label>
+              <label>حالت روتر<select name="router_mode"><option value="full" {'selected' if adding or meta['mode']=='full' else ''}>Full Route Manager</option><option value="destination" {'selected' if not adding and meta['mode']=='destination' else ''}>Destination Lists Only</option></select></label>
+              <label>رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
               <label>نام گروه REST API<input type="text" name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
               <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
               <label>IP مجاز پنل (CIDR، اختیاری)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
             </div>
-            <p id="router-http-warning" class="muted" {'hidden' if scheme!='http' else ''}>HTTP: only on an isolated management network or encrypted tunnel; API credentials are not encrypted by HTTP. / HTTP فقط در شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده؛ رمز API در HTTP رمزنگاری نمی‌شود.</p>
             <details id="router-tls-options" {'hidden' if scheme=='http' else ''}><summary>Advanced HTTPS settings / تنظیمات پیشرفته HTTPS</summary>
             <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
             <label>Router SHA-256 fingerprint / اثر انگشت گواهی روتر<input name="tls_pin" dir="ltr" maxlength="95" value="{escape(pin_configured)}" placeholder="Copy EMS TLS fingerprint from WinBox Terminal"></label>
@@ -2646,15 +2672,21 @@ a:hover{text-decoration:underline}
             <label><input type="checkbox" name="clear_ca" value="1"> Remove saved CA / حذف CA ذخیره‌شده</label>
             <p class="muted">HTTPS verification is recommended. Disable only for temporary isolated troubleshooting / بررسی TLS را فقط برای تست موقت در شبکه ایزوله خاموش کنید.</p>
             </details>
-            <div class="profile-actions">
-              <button type="submit">ذخیره اتصال</button>
-              <button type="button" class="secondary" data-generate-router-script>تولید اسکریپت کانفیگ روتر</button>
-            </div>
-            <label>اسکریپت RouterOS قابل کپی<textarea id="router-script-output" rows="24" dir="ltr" style="display:block;width:100%;box-sizing:border-box;min-height:420px;resize:vertical;text-align:left;direction:ltr;font-family:monospace" readonly
+            </details>
+            <hr>
+            <p><strong>۲. راه‌اندازی روتر / Configure router</strong></p>
+            <p class="muted">یک بار اسکریپت را تولید، کپی و در WinBox Terminal اجرا کنید. اگر حساب و سرویس از قبل آماده‌اند، این مرحله لازم نیست. / Generate, copy and run once in WinBox Terminal. Skip if already configured.</p>
+            <button type="button" class="secondary" data-generate-router-script>تولید اسکریپت کانفیگ روتر</button>
+            <div id="router-script-box" hidden>
+              <label>اسکریپت RouterOS قابل کپی<textarea id="router-script-output" rows="24" dir="ltr" style="display:block;width:100%;box-sizing:border-box;min-height:420px;resize:vertical;text-align:left;direction:ltr;font-family:monospace" readonly
                 placeholder="Generate one script for the selected REST protocol / تولید اسکریپت روش انتخابی"></textarea></label>
-            <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
+              <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
+            </div>
             <span id="router-script-status" class="muted" role="status" aria-live="polite" style="display:block;margin-top:10px;white-space:normal"></span>
-            <p class="muted">HTTP نیازی به گواهی ندارد و به RouterOS 7.9 یا بالاتر نیاز دارد. HTTPS در صورت نیاز گواهی می‌سازد. محدودیت سرویس و فایروال تغییر نمی‌کنند؛ IP مجاز حساب API اختیاری است. برای تولید اسکریپت رمز را دوباره وارد کنید.</p>
+            <p class="muted">HTTP: RouterOS 7.9+؛ تنظیمات فایروال و محدودیت موجود سرویس دست‌نخورده می‌ماند. / Existing firewall and service restrictions are preserved.</p>
+            <hr>
+            <p><strong>۳. ذخیره و بررسی اتصال / Save and check connection</strong></p>
+            <button type="submit">ذخیره و بررسی اتصال / Save &amp; Check</button>
           </form>
         </details>'''
         settings_panel = management+body+'<section class="card"><p class="muted">پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.</p><code>docker exec -it mikrotik-route-manager ems-list</code></section>'
