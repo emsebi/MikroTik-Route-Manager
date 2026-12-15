@@ -22,6 +22,46 @@ class UnifiedTest(unittest.TestCase):
     def restore(self):
         app.BASE,app.DB_FILE=self.original
 
+    def test_missing_file_queues_even_without_daily_updates_and_recovers(self):
+        import time
+        u.migrate(self.a)
+        lid=u.save(self.a,'','File','DST','',[['Google',[15169]]],'download',False)
+        row=u.get(self.a,lid)
+        self.assertEqual(row['status'],'Queued')
+        self.assertTrue(u.due_for_update(self.a,row,time.time()))
+        html=u.render(self.a,'','https://example.org')
+        self.assertIn('File not ready',html)
+        self.assertNotIn('Copy Scheduler',html)
+        with patch.object(u,'fetch_asn',return_value=({'8.8.8.0/24'},'fixture')):
+            u.update(self.a,lid)
+        self.assertTrue(app.feed_path('download').is_file())
+        self.assertFalse(u.due_for_update(self.a,u.get(self.a,lid),time.time()+600))
+        self.assertIn('Copy Scheduler',u.render(self.a,'','https://example.org'))
+        app.feed_path('download').unlink()
+        row=u.get(self.a,lid)
+        self.assertFalse(u.due_for_update(self.a,row,row['attempted']+299))
+        self.assertTrue(u.due_for_update(self.a,row,row['attempted']+300))
+        u.change(self.a,lid,'pause')
+        self.assertFalse(u.due_for_update(self.a,u.get(self.a,lid),time.time()+600))
+        u.change(self.a,lid,'resume')
+        self.assertEqual(u.get(self.a,lid)['status'],'Queued')
+
+    def test_file_published_before_router_sync_and_survives_router_failure(self):
+        u.migrate(self.a)
+        lid=u.save(self.a,'','Both','DST','main',[['Google',[15169]]],'both',False)
+        def fail_router(*args,**kwargs):
+            self.assertTrue(app.feed_path('both').is_file())
+            self.assertIn(b'8.8.8.0/24',app.feed_path('both').read_bytes())
+            self.assertEqual(json.loads(u.get(self.a,lid)['result'])['file'],'Published')
+            raise RuntimeError('Router unavailable')
+        with patch.object(app,'router_request',side_effect=fail_router) as request, patch.object(u,'fetch_asn',return_value=({'8.8.8.0/24'},'fixture')):
+            result=u.update(self.a,lid)
+        self.assertTrue(request.called)
+        self.assertEqual(result['file'],'Published')
+        self.assertIn('Router unavailable',u.get(self.a,lid)['status'])
+        self.assertTrue(u.publication(self.a,'both'))
+        self.assertTrue(app.feed_path('both').is_file())
+
     def test_migration_preserves_router_and_legacy_file_definitions(self):
         app.save_destinations({'meta':'DST-MSG','telegram':'DST-MSG','google':'DST-G'})
         app.save_settings(destination_auto='1')
