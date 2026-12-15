@@ -45,7 +45,18 @@ show_url() {
   local bind port
   bind=$(sed -n 's/^PANEL_BIND=//p' .env | tail -1)
   port=$(sed -n 's/^PANEL_PORT=//p' .env | tail -1)
-  echo "Panel: http://${bind:-127.0.0.1}:${port:-8088}/"
+  bind="${bind:-0.0.0.0}"
+  port="${port:-8088}"
+  if [[ "$bind" == 0.0.0.0 ]]; then
+    echo "Panel: http://SERVER_IP:${port}/login (all IPv4 interfaces)"
+    if command -v hostname >/dev/null; then
+      for ip in $(hostname -I 2>/dev/null || true); do
+        [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "  http://${ip}:${port}/login"
+      done
+    fi
+  else
+    echo "Panel: http://${bind}:${port}/login"
+  fi
   echo 'Administrator: use configured username and password. Keep access restricted.'
   echo 'If using PANEL_PUBLIC_URL or a reverse proxy, update its upstream after a port change.'
 }
@@ -93,18 +104,14 @@ install_app() {
   ensure_checkout
   if [[ ! -f .env ]]; then
     if docker container inspect mikrotik-route-manager >/dev/null 2>&1; then echo 'Existing Route Manager container found. Do not replace it with a fresh installation.'; exit 1; fi
-    read -r -p 'Panel LAN IPv4 (default 127.0.0.1): ' bind
-    bind="${bind:-127.0.0.1}"
+    local port
     port="$(choose_port 8088)"
-    read -r -p 'MikroTik IP or DNS (optional; Enter to configure later): ' router
-    router="${router:-192.168.88.1}"
-    [[ "$bind" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && "$bind" != 0.0.0.0 ]] || { echo 'Choose a specific LAN IPv4 or loopback.'; exit 1; }
-    [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 )) || { echo 'Invalid port'; exit 1; }
-    [[ "$router" =~ ^[a-zA-Z0-9.-]{1,253}$ ]] || { echo 'Invalid router host'; exit 1; }
-    printf 'PANEL_BIND=%s\nPANEL_PORT=%s\nMIKROTIK_HOST=%s\n' "$bind" "$port" "$router" > .env
+    printf 'PANEL_BIND=0.0.0.0\nPANEL_PORT=%s\n' "$port" > .env
+    echo 'Fresh installation: create the administrator password in the web panel.'
+    echo 'Restrict the published port to trusted clients before starting the service.'
   fi
   docker compose -p "$PROJECT" build route-manager
-  echo 'First visit: open /login to create the administrator password (admin). Restrict access until setup is complete.'
+  echo 'Open /login for administrator access. Existing accounts are preserved.'
   docker compose -p "$PROJECT" up -d --no-build
   show_url
 }
