@@ -1504,6 +1504,16 @@ document.addEventListener('click', function(event) {
     }
     return;
   }
+  if(event.target.id==='router-simple-switch'){
+    const select=document.getElementById('router-scheme');
+    const form=document.getElementById('router-connection-form');
+    if(select && form){
+      select.value='http';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      form.querySelector('[name="port"]').value='80';
+    }
+    return;
+  }
   const makeScript = event.target.closest('[data-generate-router-script]');
   if (makeScript) {
     const form=document.getElementById('router-connection-form');
@@ -1681,15 +1691,7 @@ document.addEventListener('change', function(event){
   const scriptBox=document.getElementById('router-script-box');
   if(scriptBox)scriptBox.hidden=true;
 });
-document.addEventListener('click',function(event){
-  if(event.target.id!=='router-simple-switch')return;
-  const select=document.getElementById('router-scheme');
-  const form=document.getElementById('router-connection-form');
-  if(!select || !form)return;
-  select.value='http';
-  select.dispatchEvent(new Event('change',{bubbles:true}));
-  form.querySelector('[name="port"]').value='80';
-});
+
 """
 
 def checkboxes(opts, selected, allowed=None):
