@@ -533,9 +533,16 @@ class WebTest(unittest.TestCase):
                 'filename':'test-file','auto':'0','update_now':'1'})
             row=app.unified.rows(app.UNIFIED_APP)[0]
             self.assertEqual(row['status'],'Queued')
-            self.assertIn('Copy Scheduler',page)
+            self.assertIn('File not ready',page)
+            self.assertNotIn('Copy Scheduler',page)
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.opener.open(self.url+'/exports/test-file.rsc')
+            self.assertEqual(err.exception.code,404)
             with mock.patch.object(app.unified,'fetch_asn',return_value=({'8.8.8.0/24'},'test')):
                 app.unified.update(app.UNIFIED_APP,row['id'])
+            page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('Copy Scheduler',page)
+            self.assertIn('href="/exports/test-file.rsc"',page)
             data=self.opener.open(self.url+'/exports/test-file.rsc').read()
             self.assertIn(b'8.8.8.0/24',data)
             self.post('/admin/lists/pause',{'csrf':csrf,'list_id':row['id']})
