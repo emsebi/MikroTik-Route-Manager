@@ -3,7 +3,7 @@ ARG PYTHON_BASE=python:3.12-alpine
 FROM ${PYTHON_BASE}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data BIND=0.0.0.0 PORT=8080
 WORKDIR /app
-COPY --chmod=644 app.py ems_list.py destination_lists.py feed_exports.py /app/
+COPY --chmod=644 app.py ems_list.py destination_lists.py feed_exports.py unified_lists.py /app/
 COPY --chmod=644 assets/ems-logo.svg /app/assets/ems-logo.svg
 COPY --chmod=755 ems-list /usr/local/bin/ems-list
 RUN chmod 755 /usr/local/bin/ems-list
