@@ -101,7 +101,7 @@ change_port() {
   show_url
 }
 build_app() {
-  local log rc
+  local log
   log="$(mktemp)"
   if docker compose -p "$PROJECT" build route-manager 2>&1 | tee "$log"; then
     rm -f "$log"
@@ -118,6 +118,11 @@ build_app() {
 }
 install_app() {
   ensure_checkout
+  if [[ -f .env ]]; then
+    echo 'Existing configuration detected; using the update path without resetting data.'
+    update_app
+    return
+  fi
   if [[ ! -f .env ]]; then
     if docker container inspect mikrotik-route-manager >/dev/null 2>&1; then echo 'Existing Route Manager container found. Do not replace it with a fresh installation.'; exit 1; fi
     local port
@@ -134,7 +139,12 @@ install_app() {
 update_app() {
   [[ -f "$ROOT/.env" ]] || { echo 'Install first.'; exit 1; }
   ensure_checkout
-  git pull --ff-only origin main
+  if ! git pull --ff-only origin main; then
+    echo 'Git update failed. Existing data and local changes were preserved.' >&2
+    git status --short >&2
+    echo 'Review local tracked changes or branch divergence before retrying Update.' >&2
+    return 1
+  fi
   build_app
   docker compose -p "$PROJECT" up -d --no-build
   show_url
