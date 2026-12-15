@@ -309,8 +309,22 @@ def generate_feed(name):
             config=json.loads(row['config'])
             cx.execute("UPDATE destination_feeds SET attempt=?,status='Generating' WHERE name=?",(int(time.time()),name))
         try:
-            desired=dst.desired_lists({k:v[2] for k,v in config.items()},lambda k:dst.prefixes(k,catalog=config),config)
-            data=feeds.render(name,desired)
+            # Preserve historical multi-list filenames while annotating each prefix
+            # with its actual ASN rather than the whole service's ASN list.
+            desired={}
+            provenance={}
+            asn_results={}
+            for key,(label,nums,address) in config.items():
+                nums=nums or (unified.TELEGRAM if key=='telegram' else ())
+                if not nums or not dst.LIST_RE.fullmatch(address):
+                    raise ValueError('Invalid legacy export definition')
+                for asn in nums:
+                    if asn not in asn_results:
+                        asn_results[asn]=dst.prefixes('asn',catalog={'asn':(label,(asn,),address)})
+                    for ip in asn_results[asn]:
+                        desired.setdefault(address,set()).add(ip)
+                        provenance.setdefault((address,ip),set()).add((asn,label))
+            data=feeds.render(name,desired,provenance)
             # Only public, validated destination prefixes are ever published.
             feeds.publish(BASE/'exports',name,data)
         except Exception:
