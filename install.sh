@@ -57,7 +57,8 @@ show_url() {
   else
     echo "Panel: http://${bind}:${port}/login"
   fi
-  echo 'Administrator: use configured username and password. Keep access restricted.'
+  echo 'First install: open /login, create your admin password, and configure the router in the web panel.'
+  echo 'Existing install: sign in with your saved account. Keep access restricted.'
   echo 'If using PANEL_PUBLIC_URL or a reverse proxy, update its upstream after a port change.'
 }
 port_busy() {
@@ -107,13 +108,27 @@ build_app() {
     rm -f "$log"
     return 0
   fi
-  if grep -Eqi '403|429|denied|failed to resolve source metadata|failed to fetch|registry-1\.docker\.io' "$log"; then
+  if grep -Eqi '403|429|denied|failed to resolve source metadata|failed to fetch|registry-1\.docker\.io|connection reset|unexpected EOF|TLS handshake timeout|i/o timeout|network is unreachable' "$log"; then
     echo 'Primary registry unavailable; trying Docker Official Images on Amazon ECR.'
     rm -f "$log"
     docker compose -p "$PROJECT" build --build-arg PYTHON_BASE=public.ecr.aws/docker/library/python:3.12-alpine route-manager
     return
   fi
   rm -f "$log"
+  return 1
+}
+wait_panel() {
+  local i
+  for i in $(seq 1 30); do
+    if docker compose -p "$PROJECT" exec -T route-manager python -c 'import urllib.request; r=urllib.request.urlopen("http://127.0.0.1:8080/healthz",timeout=2); assert r.status==200' >/dev/null 2>&1; then
+      echo 'Panel health check: OK'
+      return 0
+    fi
+    sleep 2
+  done
+  echo 'Panel did not become ready. Configuration and data were retained.' >&2
+  docker compose -p "$PROJECT" ps >&2
+  docker compose -p "$PROJECT" logs --tail 25 route-manager >&2
   return 1
 }
 install_app() {
@@ -134,6 +149,7 @@ install_app() {
   build_app
   echo 'Open /login for administrator access. Existing accounts are preserved.'
   docker compose -p "$PROJECT" up -d --no-build
+  wait_panel
   show_url
 }
 update_app() {
@@ -147,6 +163,7 @@ update_app() {
   fi
   build_app
   docker compose -p "$PROJECT" up -d --no-build
+  wait_panel
   show_url
 }
 reset_app() {
