@@ -108,7 +108,8 @@ with sync_playwright() as p:
         form.locator('[name=publish]').check()
         form.locator('[name=filename]').fill('acceptance')
         form.locator('[name=auto]').uncheck()
-        form.locator('[name=update_now]').click()
+        # Plain Save must publish the initial file even when daily updates are off.
+        form.locator('button').filter(has_text='Save / ذخیره').click()
         page.wait_for_url('**/admin?router=main#destinations')
         card=page.locator('section.card').filter(has=page.locator('h3',has_text='Combined acceptance')).last
         for _ in range(25):

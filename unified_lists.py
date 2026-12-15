@@ -193,6 +193,10 @@ def save(a,lid,label,address,router,sources,filename,auto):
                 cx.execute("UPDATE unified_destinations SET result='{}',last_success=0 WHERE id=?",(lid,))
         if current and current['filename'] and current['filename']!=filename:
             a.feed_path(current['filename']).unlink(missing_ok=True)
+        # Publishing a new/missing file needs an initial generation even with periodic updates off.
+        if filename and not a.feed_path(filename).is_file() and not (current and current['paused']):
+            with a.admin_db() as cx:
+                cx.execute("UPDATE unified_destinations SET status='Queued' WHERE id=?",(lid,))
         return lid
 
 def change(a,lid,action):
@@ -206,7 +210,7 @@ def change(a,lid,action):
         elif action in ('pause','resume'):
             with a.admin_db() as cx:
                 cx.execute('UPDATE unified_destinations SET paused=?,status=?,attempted=0 WHERE id=?',
-                           (int(action=='pause'),'Paused' if action=='pause' else 'Pending',lid))
+                           (int(action=='pause'),'Paused' if action=='pause' else ('Queued' if row['filename'] else 'Pending'),lid))
         else:
             raise ValueError('Unknown action')
         if action in ('pause','delete') and row['filename']:
@@ -373,6 +377,20 @@ def update(a,lid):
                 raise RuntimeError('No validated prefixes available; previous list/file retained')
             # When a source is stale, do not delete any old router entries or
             # replace an existing file with potentially incomplete data.
+            if row['filename']:
+                file_started=time.monotonic()
+                progress('Publishing file',0,0)
+                try:
+                    if errors or missing:
+                        raise ValueError('Upstream incomplete; last published file retained')
+                    feeds.publish(a.BASE/'exports',row['filename'],feeds.render(row['filename'],{row['address']:ips},provenance))
+                    result['file']='Published'
+                    report['file']={'at':int(time.time()),'count':len(ips)}
+                    progress('File published',len(ips),len(ips))
+                except Exception as exc:
+                    messages.append('File: '+str(exc)[:350])
+                finally:
+                    result['file_seconds']=round(time.monotonic()-file_started,1)
             if row['router']:
                 router_started=time.monotonic()
                 try:
@@ -391,19 +409,6 @@ def update(a,lid):
                     messages.append('Router: '+str(exc)[:350])
                 finally:
                     result['router_seconds']=round(time.monotonic()-router_started,1)
-            if row['filename']:
-                file_started=time.monotonic()
-                progress('Publishing file',0,0)
-                try:
-                    if errors:
-                        raise ValueError('Upstream incomplete; last published file retained')
-                    feeds.publish(a.BASE/'exports',row['filename'],feeds.render(row['filename'],{row['address']:ips},provenance))
-                    result['file']='Published'
-                    report['file']={'at':int(time.time()),'count':len(ips)}
-                except Exception as exc:
-                    messages.append('File: '+str(exc)[:350])
-                finally:
-                    result['file_seconds']=round(time.monotonic()-file_started,1)
             all_ok=not messages
         except Exception as exc:
             messages.append(str(exc)[:400])
@@ -415,13 +420,24 @@ def update(a,lid):
                        (status[:2500],json.dumps(result),int(all_ok),int(time.time()),lid))
         return result
 
+def due_for_update(a,row,now):
+    if row['paused'] or not (row['router'] or row['filename']):
+        return False
+    if row['status']=='Queued':
+        return True
+    missing_file=bool(row['filename'] and not a.feed_path(row['filename']).is_file())
+    # Repair missing active publications without waiting for the normal daily interval.
+    # Retry a failed initial publication no more than once every five minutes.
+    if missing_file and now-row['attempted']>=300:
+        return True
+    return bool(row['auto'] and now-row['last_success']>=86400 and now-row['attempted']>=300)
+
 def loop(a):
     while True:
         try:
             now=time.time()
             for row in rows(a):
-                due=row['status']=='Queued' or (row['auto'] and now-row['last_success']>=86400 and now-row['attempted']>=300)
-                if not row['paused'] and (row['router'] or row['filename']) and due:
+                if due_for_update(a,row,now):
                     try:
                         update(a,row['id'])
                     except Exception:
@@ -536,6 +552,10 @@ def render(a,csrf,base,selected=''):
             path='/exports/'+row['filename']+'.rsc'
             if a.feed_path(row['filename']).is_file():
                 out+='<p dir="ltr"><a href="'+esc(path)+'">Download '+esc(row['filename'])+'.rsc</a></p>'
+            else:
+                out+='<p role="alert">File not ready / فایل هنوز تولید نشده است. Update Now starts generation; download and scheduler links appear only after publication.</p>'
+                out+='</section>'
+                continue
             try:
                 script,sched=download_script(base,row['filename'])
                 out+='<details><summary>Download &amp; Scheduler Script / اسکریپت روتر</summary><p dir="ltr">'+esc(base.rstrip('/')+path)+'</p><p class="muted">HTTP only over an isolated management network or encrypted tunnel. Review before import.</p>'

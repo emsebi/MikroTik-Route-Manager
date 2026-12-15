@@ -335,13 +335,18 @@ def generate_feed(name):
             cx.execute('UPDATE destination_feeds SET last_success=?,status=? WHERE name=?',
                        (int(time.time()),str(sum(map(len,desired.values())))+' prefixes',name))
 
+def legacy_feed_due(row,now):
+    if not row['enabled'] or now-row['attempt']<900:
+        return False
+    return not feed_path(row['name']).is_file() or now-row['last_success']>=86400
+
 def feed_loop():
     while True:
         try:
             for row in feed_rows():
                 if unified.managed_legacy(UNIFIED_APP,row['name']):
                     continue
-                if row['enabled'] and time.time()-row['last_success']>=86400 and time.time()-row['attempt']>=900:
+                if legacy_feed_due(row,time.time()):
                     try: generate_feed(row['name'])
                     except Exception: pass
         except Exception: pass
