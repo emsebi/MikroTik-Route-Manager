@@ -6,6 +6,16 @@
 
 پنل مستقل مدیریت مسیر کاربران VPN/PPP و HotSpot در RouterOS 7، مدیریت چند روتر، همگام‌سازی Address List مقصدها بر اساس ASN/CIDR و تولید فایل خودکار برای روترهای بدون دسترسی REST.
 
+## Quick start / راه‌اندازی سریع
+
+```bash
+curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/install.sh -o ems-install.sh && sudo bash ems-install.sh
+```
+
+**English:** Select Install, choose the web port (8088 by default), open the displayed URL and create your admin password. The first login opens router settings. Enter the router IP, port and dedicated account (the default username is `ems-route-api`); generate the script, copy it into WinBox Terminal once, then select **Save & Check**. If the account and service are already ready, skip the script. New connections offer HTTP REST (RouterOS 7.9+, port 80) as the simple option; use it only in an isolated management network or encrypted tunnel. HTTPS, CA, fingerprint, router mode and account source restrictions are in Advanced settings. Existing routers keep their configured protocol.
+
+**فارسی:** Install را انتخاب کنید و پورت وب (پیش‌فرض 8088) را بدهید. آدرس نمایش‌داده‌شده را باز و رمز مدیر را تعیین کنید. اولین ورود مستقیماً به تنظیمات روتر می‌رود. IP، پورت و حساب اختصاصی روتر را وارد کنید (نام کاربری پیشنهادی `ems-route-api`). اسکریپت را یک‌بار در WinBox Terminal اجرا کنید و «ذخیره و بررسی اتصال» را بزنید؛ اگر سرویس و حساب آماده‌اند نیازی به اجرای اسکریپت نیست. روش ساده HTTP (RouterOS 7.9 به بالا، پورت 80) فقط برای شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده است. HTTPS، گواهی، Fingerprint، نوع روتر و محدودیت IP در تنظیمات پیشرفته هستند. ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
+
 ## امکانات اصلی
 
 | قابلیت | Full Route Manager | Destination Lists Only | File Exports |
