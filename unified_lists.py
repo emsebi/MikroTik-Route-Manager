@@ -12,7 +12,7 @@ import feed_exports as feeds
 
 LOCK = threading.RLock()
 TELEGRAM = (62041, 59930, 44907)
-CACHE_TTL = 3600
+CACHE_TTL = 300
 
 def esc(x):
     return html.escape(str(x), quote=True)
@@ -270,7 +270,9 @@ def update(a,lid):
             result={'prefixes':len(ips),'sources':detail}
             messages.extend(errors)
             if missing:
-                raise RuntimeError('No verified snapshot for '+', '.join('AS'+str(n) for n in missing)+'; previous list/file retained')
+                messages.append('No verified snapshot for '+', '.join('AS'+str(n) for n in missing)+'; previous entries retained')
+            if not ips:
+                raise RuntimeError('No validated prefixes available; previous list/file retained')
             # When a source is stale, do not delete any old router entries or
             # replace an existing file with potentially incomplete data.
             if row['router']:
@@ -325,19 +327,21 @@ def download_script(base,filename):
     url=base.rstrip('/')+'/exports/'+filename+'.rsc'
     local='ems-download-'+filename+'.rsc'
     check=' check-certificate=yes' if parsed.scheme=='https' else ''
-    body=('{\\n'
-          '  :local result [/tool fetch url="'+url+'" dst-path="'+local+'" output=file as-value'+check+']\\n'
-          '  :if (($result->"status") != "finished") do={ :error "EMS download failed" }\\n'
-          '  /import file-name="'+local+'"\\n'
-          '  /file remove [find where name="'+local+'"]\\n'
-          '}').replace('\\n','\n')
+    body='\n'.join([
+        '{',
+        '  :local result [/tool fetch url="'+url+'" dst-path="'+local+'" output=file as-value'+check+']',
+        '  :if (($result->"status") != "finished") do={ :error "EMS download failed" }',
+        '  /import file-name="'+local+'"',
+        '  /file remove [find where name="'+local+'"]',
+        '}'])
     job='EMS-Feed-'+filename
-    scheduler=('{\\n'
-               '  :local job "'+job+'"\\n'
-               '  :local command '+ros_quote(body)+'\\n'
-               '  :local old [/system scheduler find where name=$job]\\n'
-               '  :if ([:len $old] = 0) do={ /system scheduler add name=$job interval=1d start-time=03:00:00 on-event=$command policy=read,write,test,ftp } else={ /system scheduler set $old interval=1d start-time=03:00:00 on-event=$command policy=read,write,test,ftp disabled=no }\\n'
-               '}').replace('\\n','\n')
+    scheduler='\n'.join([
+        '{',
+        '  :local job "'+job+'"',
+        '  :local command '+ros_quote(body),
+        '  :local old [/system scheduler find where name=$job]',
+        '  :if ([:len $old] = 0) do={ /system scheduler add name=$job interval=1d start-time=03:00:00 on-event=$command policy=read,write,test,ftp } else={ /system scheduler set $old interval=1d start-time=03:00:00 on-event=$command policy=read,write,test,ftp disabled=no }',
+        '}'])
     return body,scheduler
 
 def ros_quote(value):
@@ -367,7 +371,7 @@ def render(a,csrf,base,selected=''):
                 +'<div data-unified-sources>'+(''.join(row_input(label,', '.join(map(str,nums))) for label,nums in sources) or row_input())+'</div>'
                 +'<template data-unified-template>'+row_input()+'</template><div class="profile-actions"><button type="button" class="secondary" data-unified-add>+ ASN List</button><select data-unified-preset>'+options+'</select><button type="button" class="secondary" data-unified-add-preset>+ Add from library / افزودن</button></div>'
                 +'<label><input type="checkbox" name="publish" value="1" data-unified-publish '+('checked' if data['filename'] else '')+'> Publish RSC / انتشار فایل</label>'
-                +'<label data-unified-filename '+('' if data['filename'] else 'hidden')+'>File name / نام فایل (.rsc)<input name="filename" maxlength="64" value="'+esc(data['filename'])+'"></label>'
+                +'<label data-unified-filename '+('' if data['filename'] else 'hidden')+'>File name / نام فایل (.rsc)<input name="filename" maxlength="64" '+('required ' if data['filename'] else '')+'value="'+esc(data['filename'])+'"></label>'
                 +'<label><input type="checkbox" name="auto" value="1" '+('checked' if data['auto'] else '')+'> Auto update every 24h / بروزرسانی خودکار</label>'
                 +'<button>Save / ذخیره</button></form>')
     out='<section class="card"><h2>Destination Lists</h2><p class="muted">One definition: router, RSC publication or both. / یک تعریف برای روتر، فایل یا هر دو. IPv4 ASN prefixes; not exact application coverage.</p><details class="card"><summary>+ New Destination List / لیست جدید</summary>'+form()+'</details></section>'
