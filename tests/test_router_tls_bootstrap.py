@@ -40,6 +40,20 @@ class RouterTLSBootstrapTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.validate_router_ca(invalid)
 
+    def test_http_skips_tls_and_uses_explicit_protocol(self):
+        settings = {'router_scheme':'http','router_user':'fixture-user','router_pass':'fixture-pass',
+                    'router_tls_pin':'ab'*32,'router_ca_pem':'invalid-stale-ca'}
+        from unittest.mock import MagicMock
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b'[]'
+        with patch.object(app,'setting',side_effect=lambda key,default='':settings.get(key,default)), \
+             patch.object(app,'get_router_config',return_value=('192.0.2.1',8080)), \
+             patch.object(app,'router_ssl_context',side_effect=AssertionError('HTTP must not initialize TLS')), \
+             patch.object(app.urllib.request,'build_opener',return_value=opener):
+            self.assertEqual(app.router_request('GET','system/resource'),[])
+        req = opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,'http://192.0.2.1:8080/rest/system/resource')
+
     def test_generated_script_has_ca_signing_and_fingerprint(self):
         script = app.ADMIN_JS
         self.assertIn("caName='EMS-REST-CA'", script)
