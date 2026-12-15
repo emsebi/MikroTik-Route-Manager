@@ -119,7 +119,7 @@ def desired_lists(config, loader=prefixes, catalog=None):
         desired[name].update(values)
     return dict(desired)
 
-def sync(config, request, loader=prefixes, catalog=None):
+def sync(config, request, loader=prefixes, catalog=None, allow_remove=True):
     """Add and verify before removing stale owned static entries.
     Only configured lists are reconciled; disabling/renaming a list never deletes it.
     """
@@ -153,12 +153,12 @@ def sync(config, request, loader=prefixes, catalog=None):
     if not wanted.issubset(stable):
         raise RuntimeError('New prefixes not verified; previous entries retained')
     for row in verified:
-        if row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
+        if allow_remove and row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
             request('DELETE','ip/firewall/address-list/'+row['.id'])
             removed+=1
             stats[row['list']]['removed']+=1
     final=read()
     final_stable={key(row) for row in final if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
-    if not wanted.issubset(final_stable) or any(row.get('list') in desired and owned(row) and key(row) not in wanted for row in final):
+    if not wanted.issubset(final_stable) or (allow_remove and any(row.get('list') in desired and owned(row) and key(row) not in wanted for row in final)):
         raise RuntimeError('Final Address List verification failed')
     return {'added':added,'removed':removed,'prefixes':len(wanted),'lists':stats}
