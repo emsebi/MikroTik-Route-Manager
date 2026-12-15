@@ -152,6 +152,47 @@ class UnifiedTest(unittest.TestCase):
         self.assertTrue(app.dst.owner_comment('EMS-DST:v1 | AS15169 Google',app.dst.MARKER))
         self.assertFalse(app.dst.owner_comment('EMS-DST:v10 | AS15169 Google',app.dst.MARKER))
 
+    def test_parallel_fetch_and_phase_timing(self):
+        import threading
+        import time
+        barrier=threading.Barrier(3)
+        def fetch(asn):
+            barrier.wait(timeout=5)
+            return {'8.8.8.0/24'},'fixture'
+        u.migrate(self.a)
+        lid=u.save(self.a,'','Timing','DST','',[['A',[15169,32934,36040]]],'timing',False)
+        with patch.object(u,'fetch_asn',side_effect=fetch) as loader:
+            result=u.update(self.a,lid)
+            self.assertEqual(loader.call_count,3)
+        self.assertEqual(u.get(self.a,lid)['status'],'Success')
+        self.assertEqual(result['prefixes'],1)
+        self.assertGreaterEqual(result['fetch_seconds'],0)
+        self.assertGreaterEqual(result['elapsed_seconds'],0)
+        self.assertIn('file_seconds',result)
+
+    def test_parallel_mutations_preserve_scope_and_failure_barrier(self):
+        import threading
+        from contextvars import ContextVar
+        scope=ContextVar('fixture_router',default='wrong')
+        token=scope.set('correct')
+        self.addCleanup(scope.reset,token)
+        barrier=threading.Barrier(3)
+        observed=[]
+        def request(method,path,payload=None):
+            observed.append(scope.get())
+            barrier.wait(timeout=5)
+        jobs=[('PUT','ip/firewall/address-list',{'address':str(i)}) for i in range(3)]
+        app.dst.run_writes(request,jobs,workers=3)
+        self.assertEqual(observed,['correct']*3)
+        fake=FakeRouter()
+        fake.rows=[{'.id':'old','list':'DST','address':'1.1.1.0/24','comment':app.dst.MARKER}]
+        fake.fail=True
+        with self.assertRaises(RuntimeError):
+            app.dst.sync({'meta':'DST'},fake,lambda _: {'8.8.8.0/24','9.9.9.0/24','157.240.0.0/16'},workers=3)
+        self.assertTrue(any(r['.id']=='old' for r in fake.rows))
+        self.assertFalse(any(c[0]=='DELETE' for c in fake.calls))
+        self.assertEqual(len([c for c in fake.calls if c[0]=='PUT']),3)
+
     def test_retry_ripe_and_safe_scripts(self):
         payload=json.dumps({'status':'ok','data':{'prefixes':[{'prefix':'8.8.8.0/24'}]}}).encode()
         with patch.object(app.dst,'fetch_bytes',side_effect=[OSError('first'),OSError('second'),payload]) as fetch:
