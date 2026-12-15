@@ -133,6 +133,43 @@ class UnifiedTest(unittest.TestCase):
         self.assertIn('EMS-FEED:messengers | AS15169 Google; AS32934 Meta',app.feed_path('messengers').read_text())
         self.assertIn('EMS-FEED:messengers | AS32934 Meta',app.feed_path('messengers').read_text())
 
+    def test_verified_counts_and_previous_results_survive_failed_update(self):
+        u.migrate(self.a)
+        lid=u.save(self.a,'','Report','DST','main',[['Google',[15169]]],'report',False)
+        class ReportRouter(FakeRouter):
+            def __call__(self,method,path,payload=None,timeout=8):
+                if method=='PATCH':
+                    self.calls.append((method,path,payload))
+                    row=next(r for r in self.rows if r['.id']==path.rsplit('/',1)[1])
+                    row.update(payload)
+                    return row
+                return super().__call__(method,path,payload,timeout)
+        router=ReportRouter()
+        router.rows=[
+            {'.id':'old','list':'DST','address':'8.8.8.0/24','comment':app.dst.MARKER},
+            {'.id':'stale','list':'DST','address':'1.1.1.0/24','comment':app.dst.MARKER},
+            {'.id':'manual','list':'DST','address':'157.240.0.0/16','comment':'Manual'},
+            {'.id':'other','list':'OTHER','address':'9.9.9.0/24','comment':'Manual'}]
+        with patch.object(app,'router_request',side_effect=router), patch.object(u,'fetch_asn',return_value=({'8.8.8.0/24','8.8.4.0/24'},'fixture')):
+            result=u.update(self.a,lid)
+        self.assertEqual(result['prefixes'],2)
+        self.assertEqual({k:result['router'][k] for k in ('added','removed','updated','unchanged','verified_prefixes','router_records','managed_records')},
+                         {'added':1,'removed':1,'updated':1,'unchanged':1,'verified_prefixes':2,'router_records':3,'managed_records':2})
+        report=result['last_verified']
+        self.assertEqual(report['file']['count'],2)
+        self.assertEqual(report['generated']['count'],2)
+        html=u.render(self.a,'','https://example.org')
+        for label in ('Router total records','Verified desired','Updated comments','Published prefixes','List overview'):
+            self.assertIn(label,html)
+        with patch.object(app,'router_request',side_effect=RuntimeError('Router unavailable')):
+            failed=u.update(self.a,lid)
+        self.assertNotIn('router',failed)
+        self.assertEqual(failed['last_verified']['router'],report['router'])
+        self.assertEqual(failed['last_verified']['file']['count'],2)
+        self.assertIn('Previous verified counts',u.render(self.a,'','https://example.org'))
+        u.save(self.a,lid,'Report','DST-NEW','main',[['Google',[15169]]],'report',False)
+        self.assertEqual(json.loads(u.get(self.a,lid)['result']),{})
+
     def test_comments_are_bounded_and_rsc_encoded(self):
         import feed_exports as f
         label='فارسی ' + chr(34) + chr(36) + chr(92) + ' newline\n' + 'x'*500

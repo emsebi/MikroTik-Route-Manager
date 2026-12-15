@@ -186,6 +186,11 @@ def save(a,lid,label,address,router,sources,filename,auto):
                        label=excluded.label,address=excluded.address,router=excluded.router,
                        sources=excluded.sources,filename=excluded.filename,auto=excluded.auto,
                        status='Pending',attempted=0""",(lid,label,address,router,json.dumps(sources),filename,int(auto)))
+        if current and any((current['address']!=address,current['router']!=router,
+                            json.loads(current['sources'])!=sources,current['filename']!=filename)):
+            # Counts describe a particular configuration, never a reassigned target.
+            with a.admin_db() as cx:
+                cx.execute("UPDATE unified_destinations SET result='{}',last_success=0 WHERE id=?",(lid,))
         if current and current['filename'] and current['filename']!=filename:
             a.feed_path(current['filename']).unlink(missing_ok=True)
         return lid
@@ -309,6 +314,18 @@ def recover(a):
     with a.admin_db() as cx:
         cx.execute("UPDATE unified_destinations SET status='Queued' WHERE status='Updating' AND paused=0")
 
+def previous_report(row):
+    """Keep independently verified snapshots when a later attempt fails."""
+    prior=json.loads(row['result'])
+    report=dict(prior.get('last_verified',{}))
+    if 'router' not in report and prior.get('router'):
+        report['router']={'at':row['attempted'],'stats':prior['router']}
+    if 'generated' not in report and 'prefixes' in prior:
+        report['generated']={'at':row['attempted'],'count':prior['prefixes']}
+    if 'file' not in report and prior.get('file')=='Published':
+        report['file']={'at':row['attempted'],'count':prior.get('prefixes')}
+    return report
+
 def update(a,lid):
     with job(a,lid) as row:
         if row['paused']:
@@ -317,7 +334,8 @@ def update(a,lid):
             raise ValueError('Choose a router or enable file publication')
         with a.admin_db() as cx:
             cx.execute("UPDATE unified_destinations SET attempted=?,status='Updating' WHERE id=?",(int(time.time()),lid))
-        result={}
+        report=previous_report(row)
+        result={'last_verified':report}
         started=time.monotonic()
         last_progress=[None,-1.0]
         def progress(stage,done,total):
@@ -343,7 +361,11 @@ def update(a,lid):
                     for ip in by_asn.get(asn,()):
                         provenance.setdefault((row['address'],ip),set()).add((asn,label))
             comments={key:dst.annotated_comment(dst.MARKER,values) for key,values in provenance.items()}
-            result={'prefixes':len(ips),'sources':detail,'fetch_seconds':fetch_elapsed}
+            result.update(prefixes=len(ips),sources=detail,fetch_seconds=fetch_elapsed,
+                          complete=not bool(errors or missing))
+            if ips:
+                report['generated']={'at':int(time.time()),'count':len(ips),'complete':not bool(errors or missing)}
+            progress('Prefixes collected',len(ips),len(ips))
             messages.extend(errors)
             if missing:
                 messages.append('No verified snapshot for '+', '.join('AS'+str(n) for n in missing)+'; previous entries retained')
@@ -361,8 +383,10 @@ def update(a,lid):
                             raise ValueError('Destination/source profile collision')
                         stats=dst.sync({'snapshot':row['address']},a.router_request,
                                        lambda key:ips,{'snapshot':None},allow_remove=not errors,comments=comments,
-                                       workers=router_workers(),progress=progress)
+                                       workers=router_workers(),progress=progress,detailed=True)
                     result['router']=stats
+                    report['router']={'at':int(time.time()),'stats':stats,'complete':not bool(errors or missing)}
+                    progress('Router verified',stats['verified_prefixes'],len(ips))
                 except Exception as exc:
                     messages.append('Router: '+str(exc)[:350])
                 finally:
@@ -375,6 +399,7 @@ def update(a,lid):
                         raise ValueError('Upstream incomplete; last published file retained')
                     feeds.publish(a.BASE/'exports',row['filename'],feeds.render(row['filename'],{row['address']:ips},provenance))
                     result['file']='Published'
+                    report['file']={'at':int(time.time()),'count':len(ips)}
                 except Exception as exc:
                     messages.append('File: '+str(exc)[:350])
                 finally:
@@ -461,12 +486,36 @@ def render(a,csrf,base,selected=''):
                 +'<label><input type="checkbox" name="auto" value="1" '+('checked' if data['auto'] else '')+'> Auto update every 24h / بروزرسانی خودکار</label>'
                 +'<div class="profile-actions"><button>Save / ذخیره</button><button name="update_now" value="1">Save &amp; Update Now</button></div></form>')
     out='<section class="card"><h2>Destination Lists</h2><p class="muted">One definition: router, RSC publication or both. / یک تعریف برای روتر، فایل یا هر دو. IPv4 ASN prefixes; not exact application coverage. Shared ASN cache: 5 min. Update Now queues a job; refresh to see its result.</p><p><a href="#destinations" data-unified-refresh>Refresh status / بروزرسانی وضعیت</a></p><details class="card"><summary>+ New Destination List / لیست جدید</summary>'+form()+'</details></section>'
+    out+='<section class="card"><h3>List overview / خلاصه لیست‌ها</h3><p>Definitions / تعداد لیست‌ها: <strong>'+str(len(entries))+'</strong> · Router targets / لیست‌های متصل به روتر: <strong>'+str(sum(bool(r['router']) for r in entries))+'</strong> · Active / فعال: <strong>'+str(sum(not r['paused'] for r in entries))+'</strong> · Available files / فایل‌های موجود: <strong>'+str(sum(bool(r['filename']) and not r['paused'] and a.feed_path(r['filename']).is_file() for r in entries))+'</strong></p></section>'
     for row in entries:
         result=json.loads(row['result'])
-        stats=result.get('router',{})
+        report=previous_report(row)
+        generated=report.get('generated',{})
+        router_report=report.get('router',{})
+        stats=router_report.get('stats',{})
+        file_report=report.get('file',{})
+        def metric(label,value):
+            return '<div style="padding:8px 10px;border:1px solid #526384;border-radius:8px;min-width:0"><small class="muted">'+esc(label)+'</small><div style="font-size:20px;font-weight:700" dir="ltr">'+esc(value if value is not None else '—')+'</div></div>'
+        def metric_grid(items):
+            return '<div class="grid" style="margin:8px 0">'+''.join(metric(label,value) for label,value in items)+'</div>'
         out+='<section class="card"><h3>'+esc(row['label'])+' · <code>'+esc(row['address'])+'</code></h3>'
         out+='<p>'+esc(router_names.get(row['router'],'Archived' if row['router'] else 'None'))+' · '+esc(row['filename']+'.rsc' if row['filename'] else '—')+'</p>'
-        out+='<p role="status">'+esc('Paused' if row['paused'] else row['status'])+'</p><p class="muted">Prefixes: '+str(result.get('prefixes','—'))+' · Added: '+str(stats.get('added','—'))+' · Removed: '+str(stats.get('removed','—'))+' · Last success: '+stamp(row['last_success'])+' · Last attempt: '+stamp(row['attempted'])+'</p>'
+        out+='<p role="status">'+esc('Paused' if row['paused'] else row['status'])+'</p>'
+        out+='<h4>Generated prefixes / تعداد Prefix تولیدشده</h4>'
+        out+=metric_grid([('Unique IPv4 prefixes / مجموع یکتا',generated.get('count')),('ASN count / تعداد ASN',len({n for _,nums in json.loads(row['sources']) for n in nums}))])
+        out+='<p class="muted">Last collection / آخرین دریافت: '+stamp(generated.get('at',0))+(' · Partial / ناقص' if generated.get('complete') is False else '')+'</p>'
+        if row['router']:
+            out+='<h4>Router result / نتیجه ارسال به روتر</h4>'
+            out+=metric_grid([('Added / اضافه شده',stats.get('added')),('Updated comments / اصلاح کامنت',stats.get('updated')),('Removed / حذف شده',stats.get('removed')),('Existing desired / از قبل موجود',stats.get('unchanged')),('Verified desired / تأیید شده',stats.get('verified_prefixes')),('Router total records / کل رکوردهای لیست در روتر',stats.get('router_records'))])
+            out+='<p class="muted">Last verified router result / آخرین نتیجه تأییدشده: '+stamp(router_report.get('at',0))+(' · Partial source / منبع ناقص' if router_report.get('complete') is False else '')+' · Router total includes manual, dynamic and disabled records. / تعداد کل شامل رکوردهای دستی، پویا و غیرفعال است.</p>'
+            if row['status'] not in ('Success','Paused'):
+                out+='<p class="muted">Previous verified counts are retained until the next verification. / شمارش تأییدشده قبلی تا بررسی موفق بعدی حفظ می‌شود.</p>'
+        if row['filename']:
+            exists=not row['paused'] and a.feed_path(row['filename']).is_file()
+            out+='<h4>File output / خروجی فایل</h4>'
+            out+=metric_grid([('Published prefixes / Prefix فایل منتشرشده',file_report.get('count') if exists else None)])
+            out+='<p class="muted">'+('File available / فایل موجود · '+stamp(file_report.get('at',0)) if exists else 'No published file / فایل منتشرشده موجود نیست')+'</p>'
+        out+='<p class="muted">Last complete success / آخرین موفقیت کامل: '+stamp(row['last_success'])+' · Last attempt / آخرین تلاش: '+stamp(row['attempted'])+'</p>'
         out+='<p class="muted">'+esc(' | '.join(label+': '+', '.join('AS'+str(n) for n in nums) for label,nums in json.loads(row['sources'])))+'</p>'
         if row['status']=='Updating' and result.get('progress'):
             p=result['progress']
