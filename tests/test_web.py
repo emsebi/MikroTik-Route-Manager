@@ -212,7 +212,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(html.count('id="router-connection-form"'),1)
         self.assertNotIn('id="router-api-script"',html)
         self.assertIn('اتصال MikroTik و ساخت کانفیگ REST API',html)
-        self.assertIn('data-generate-router-script',html)
+        self.assertIn('data-save-generate',html)
         self.assertIn('data-copy-router-script',html)
         self.assertIn('name="port"',html)
         self.assertIn('name="api_source"',html)
@@ -466,6 +466,51 @@ class WebTest(unittest.TestCase):
            {'principal':'ppp:USER1','ip':'127.0.0.1','name':'USER1','kind':'PPP'}]):
             content=self.opener.open(self.url+'/hotspot/widget',timeout=5).read().decode()
             self.assertIn('visible:false',content)
+
+    def test_save_and_generate_with_existing_password_and_identity(self):
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        fields={'csrf':csrf,'host':'192.0.2.1','port':'80','username':'fixture-api','scheme':'http',
+                'api_group':'fixture-group','api_role':'write'}
+        def request(method,path,payload=None,timeout=8):
+            if path=='system/identity': return {'name':'TEST-ROUTER'}
+            if path=='system/resource': return {'version':'7.20','board-name':'CHR','uptime':'1d','cpu-load':'2'}
+            return []
+        with mock.patch.object(app,'router_request',side_effect=request):
+            page=self.post('/admin/router',{**fields,'password':'fixture-secret','generate_script':'1'})
+            self.assertIn('Saved &amp; script generated',page)
+            self.assertIn('fixture-secret',page)
+            self.assertIn('action="/admin/router/test"',page)
+            self.assertEqual(app.setting('router_pass'),'fixture-secret')
+            page=self.post('/admin/router',{**fields,'password':'','generate_script':'1'})
+            self.assertIn('fixture-secret',page)
+            page=self.post('/admin/router/test',{'csrf':csrf})
+            self.assertIn('TEST-ROUTER',page)
+            self.assertIn('Connected',page)
+            self.assertNotIn('fixture-secret',page)
+
+    def test_unified_destination_web_and_publication(self):
+        app.unified.migrate(app.UNIFIED_APP)
+        self.post('/login',{'username':'admin','password':'web-testing-strong-password'})
+        csrf=hmac.new(self.server.csrf_key,b'admin:admin',hashlib.sha256).hexdigest()
+        with mock.patch.object(app,'router_request',return_value=[]):
+            page=self.opener.open(self.url+'/admin',timeout=5).read().decode()
+            self.assertIn('New Destination List',page)
+            self.assertNotIn('data-admin-tab="exports"',page)
+            page=self.post('/admin/lists/save',{'csrf':csrf,'label':'Test file','address':'DST-TEST',
+                'target_router':'','asn_label':['Fixture'],'asn_value':['15169'],'publish':'1',
+                'filename':'test-file','auto':'0','update_now':'1'})
+            row=app.unified.rows(app.UNIFIED_APP)[0]
+            self.assertEqual(row['status'],'Queued')
+            self.assertIn('Copy Scheduler',page)
+            with mock.patch.object(app.unified,'fetch_asn',return_value=({'8.8.8.0/24'},'test')):
+                app.unified.update(app.UNIFIED_APP,row['id'])
+            data=self.opener.open(self.url+'/exports/test-file.rsc').read()
+            self.assertIn(b'8.8.8.0/24',data)
+            self.post('/admin/lists/pause',{'csrf':csrf,'list_id':row['id']})
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.opener.open(self.url+'/exports/test-file.rsc')
+            self.assertEqual(err.exception.code,404)
 
     def test_hotspot_widget_shows_only_allowed_groups_and_updates_router(self):
         default_gid=next(x['id'] for x in app.all_groups() if x['name']=='Default')
