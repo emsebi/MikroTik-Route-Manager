@@ -36,6 +36,13 @@ class ExportTest(unittest.TestCase):
                     path=app.BASE/'exports'/'DST-VPN.rsc'
                     data=path.read_bytes()
                     self.assertIn(b'157.240.0.0/16',data)
+                    row=app.feed_rows()[0]
+                    self.assertFalse(app.legacy_feed_due(row,row['attempt']+900))
+                    path.unlink()
+                    self.assertFalse(app.legacy_feed_due(row,row['attempt']+899))
+                    self.assertTrue(app.legacy_feed_due(row,row['attempt']+900))
+                    self.assertFalse(app.legacy_feed_due(dict(row,enabled=0),row['attempt']+900))
+                    path.write_bytes(data)
                     with patch.object(app.dst,'prefixes',side_effect=RuntimeError('feed down')):
                         with self.assertRaises(RuntimeError):
                             app.generate_feed('DST-VPN')
