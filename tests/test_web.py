@@ -62,6 +62,13 @@ class WebTest(unittest.TestCase):
         self.assertTrue(app.setup_pending())
         result=self.post('/setup',{'csrf':csrf,'password':'new-admin-secret-123','confirm':'new-admin-secret-123'})
         self.assertIn('router-connection-form',result)
+        self.assertIn('id="router-advanced-options" ',result)
+        self.assertNotIn('id="router-advanced-options" open',result)
+        self.assertIn('value="http" selected',result)
+        self.assertIn('name="port" value="80"',result)
+        self.assertIn('value="ems-route-api"',result)
+        self.assertIn('id="router-script-box" hidden',result)
+        self.assertIn('Save &amp; Check',result)
         self.assertFalse(app.setup_pending())
         self.assertFalse(app.create_first_admin('another-secret-123','another-secret-123'))
         with mock.patch.dict(os.environ, {'ADMIN_PASSWORD':''}):
