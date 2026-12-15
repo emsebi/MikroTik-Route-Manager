@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """EMS Route Manager: small self-service multi-address-list panel.
-Only Python standard library. RouterOS 7 HTTPS REST API backend.
+Only Python standard library. RouterOS 7 HTTP/HTTPS REST API backend.
 """
 import argparse
 import contextvars
@@ -114,7 +114,7 @@ def save_router_meta(name,cidrs,updates,new=False,mode='full'):
         with router_scope(rid), ROUTER_LOCK:
             if new:
                 init_db()
-            elif len(rows)>1 and get_router_config()!=(updates['router_host'],int(updates['router_port'])):
+            elif len(rows)>1 and get_router_config()[0]!=updates['router_host']:
                 raise ValueError('Existing router endpoint cannot be reassigned in multi-router mode')
             save_settings(**updates)
             with admin_db() as cx:
@@ -597,7 +597,11 @@ def router_request(method, path, payload=None, timeout=8):
         raise RuntimeError('Set the RouterOS API username and password in Admin > MikroTik connection')
     host, port = get_router_config()
     # No forwarding of arbitrary external URLs: paths are fixed in code, host admin-only.
-    url = f'https://{host}:{port}/rest/{path}'
+    scheme = setting('router_scheme','https')
+    if scheme not in ('http','https'):
+        raise ValueError('Invalid RouterOS REST protocol')
+    authority = f'[{host}]' if ':' in host and not host.startswith('[') else host
+    url = f'{scheme}://{authority}:{port}/rest/{path}'
     content = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(url, method=method, data=content)
     req.add_header('Authorization', 'Basic ' + base64.b64encode(f'{router_user}:{router_pass}'.encode()).decode())
@@ -605,7 +609,9 @@ def router_request(method, path, payload=None, timeout=8):
     if payload is not None:
         req.add_header('Content-Type', 'application/json')
     pin = setting('router_tls_pin','')
-    if pin:
+    if scheme == 'http':
+        handler = urllib.request.HTTPHandler()
+    elif pin:
         handler = PinnedRouterHandler(pin)
     elif setting('router_verify_tls','true').lower() in ('1','true','yes'):
         handler = urllib.request.HTTPSHandler(context=router_ssl_context(setting('router_ca_pem','')))
@@ -1510,6 +1516,8 @@ document.addEventListener('click', function(event) {
     const host=val('host'),port=Number(val('port')),username=val('username');
     const password=get('password').value;
     const group=val('api_group'),sourceInput=val('api_source'),role=val('api_role');
+    const scheme=(get('scheme')?.value || 'https');
+    const plain=scheme==='http';
     const source=/^\d{1,3}(\.\d{1,3}){3}$/.test(sourceInput)?sourceInput+'/32':sourceInput;
     const nameRE=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$/;
     const hostRE=/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/;
@@ -1517,9 +1525,9 @@ document.addEventListener('click', function(event) {
     const nums=ip4parts[0].split('.');
     const validIP=nums.length===4 && nums.every(n=>
       /^[0-9]{1,3}$/.test(n) && Number(n)<=255);
-    const validCIDR=ip4parts.length===2 && validIP &&
+    const validCIDR=!sourceInput || (ip4parts.length===2 && validIP &&
       /^[0-9]{1,2}$/.test(ip4parts[1]) &&
-      Number(ip4parts[1])>=1 && Number(ip4parts[1])<=32;
+      Number(ip4parts[1])>=1 && Number(ip4parts[1])<=32);
     const hostParts=host.split('.');
     const hostIsIP=hostParts.length===4 &&
       hostParts.every(n=>/^[0-9]{1,3}$/.test(n)&&Number(n)<=255);
@@ -1530,7 +1538,7 @@ document.addEventListener('click', function(event) {
        !['read','write'].includes(role)) {
       output.value='';
       const field=!validHost?'host':!Number.isInteger(port)||port<1||port>65535?'port':!nameRE.test(group)?'api_group':!nameRE.test(username)?'username':!password||/[\r\n]/.test(password)?'password':!validCIDR?'api_source':'api_role';
-      const messages={host:['IP یا DNS روتر معتبر نیست.','Enter a valid router IP or DNS name.'],port:['پورت HTTPS باید بین ۱ تا ۶۵۵۳۵ باشد.','Enter a valid HTTPS port (1–65535).'],api_group:['نام گروه API معتبر نیست.','Enter a valid API group name.'],username:['نام کاربر API معتبر نیست.','Enter a valid API username.'],password:['برای تولید اسکریپت، رمز API را مجدداً در همین فرم وارد کنید.','Re-enter the API password to generate the script.'],api_source:['IP مجاز پنل را با CIDR وارد کنید؛ مثلاً 192.168.1.10/32.','Enter the allowed panel IP in CIDR format, e.g. 192.168.1.10/32.'],api_role:['نوع دسترسی API را انتخاب کنید.','Select the API access level.']};
+      const messages={host:['IP یا DNS روتر معتبر نیست.','Enter a valid router IP or DNS name.'],port:['پورت REST باید بین ۱ تا ۶۵۵۳۵ باشد.','Enter a valid REST port (1–65535).'],api_group:['نام گروه API معتبر نیست.','Enter a valid API group name.'],username:['نام کاربر API معتبر نیست.','Enter a valid API username.'],password:['برای تولید اسکریپت، رمز API را مجدداً در همین فرم وارد کنید.','Re-enter the API password to generate the script.'],api_source:['IP مجاز پنل را با CIDR وارد کنید؛ مثلاً 192.168.1.10/32.','Enter the allowed panel IP in CIDR format, e.g. 192.168.1.10/32.'],api_role:['نوع دسترسی API را انتخاب کنید.','Select the API access level.']};
       report(...messages[field]);
       const invalid=get(field);if(invalid && invalid.focus)invalid.focus();
       return;
@@ -1540,15 +1548,17 @@ document.addEventListener('click', function(event) {
     const quote=value=>'"'+value.split(slash).join(slash+slash)
       .split('"').join(slash+'"').split('$').join(slash+'$')+'"';
     const policy=role==='write'?'read,write,api,rest-api':'read,api,rest-api';
+    const sourceArg=sourceInput?' address='+source:'';
     const signName='EMS-REST-TLS', caName='EMS-REST-CA';
     const altName=(hostIsIP?'IP:':'DNS:')+host;
     const script=[
-      '# EMS RouterOS 7 HTTPS REST bootstrap',
+      plain?'# EMS RouterOS 7.9+ HTTP REST bootstrap (trusted management network only)':'# EMS RouterOS 7 HTTPS REST bootstrap',
       '# Run as administrator via WinBox Terminal (review selected port and API user).',
       '# Existing WebFig source restrictions and assigned certificates are preserved.',
       '{',
-      ':local emsService [/ip service find where name="www-ssl"]',
-      ':if ([:len $emsService] != 1) do={ :error "www-ssl service not found" }',
+      ':local emsService [/ip service find where name='+quote(plain?'www':'www-ssl')+']',
+      ':if ([:len $emsService] != 1) do={ :error "REST web service not found" }',
+      ...(!plain?[
       ':local emsCert [/ip service get $emsService certificate]',
       ':if ([:tostr $emsCert] = "" || [:tostr $emsCert] = "none") do={',
       '  :if ([:len [/certificate find where name='+quote(caName)+']] = 0) do={',
@@ -1575,6 +1585,7 @@ document.addEventListener('click', function(event) {
       ':if ([:len $emsAssignedID] != 1) do={ :error "Assigned certificate not found" }',
       ':local emsFingerprint [/certificate get $emsAssignedID fingerprint]',
       ':if ([:len $emsFingerprint] != 64) do={ :error "Expected SHA-256 certificate fingerprint" }',
+      ]:[]),
       ':if ([:len [/user group find where name='+quote(group)+']] = 0) do={',
       '  /user group add name='+quote(group)+' policy='+policy,
       '} else={',
@@ -1582,14 +1593,14 @@ document.addEventListener('click', function(event) {
       '}',
       ':if ([:len [/user find where name='+quote(username)+']] = 0) do={',
       '  /user add name='+quote(username)+' group='+quote(group)+
-          ' password='+quote(password)+' address='+source,
+          ' password='+quote(password)+sourceArg,
       '} else={',
       '  /user set [find where name='+quote(username)+'] group='+quote(group)+
-          ' password='+quote(password)+' address='+source,
+          ' password='+quote(password)+sourceArg,
       '}',
       '/ip service set $emsService port='+String(port)+' disabled=no',
       ':put "EMS REST API ready; keep firewall access restricted"',
-      ':put ("EMS TLS fingerprint: " . $emsFingerprint)',
+      ...(!plain?[':put ("EMS TLS fingerprint: " . $emsFingerprint)']:[]),
       '}'
     ];
     output.value=script.join(String.fromCharCode(10));
@@ -1646,6 +1657,21 @@ document.addEventListener('click', function(event) {
   if (delUser && !window.confirm('دسترسی ثبت‌شده این کاربر حذف شود؟')) {
     event.preventDefault();
   }
+});
+
+document.addEventListener('change', function(event){
+  const select=event.target;
+  if(select.id!=='router-scheme')return;
+  const form=document.getElementById('router-connection-form');
+  const tls=document.getElementById('router-tls-options');
+  const warning=document.getElementById('router-http-warning');
+  const plain=select.value==='http';
+  if(tls)tls.hidden=plain;
+  if(warning)warning.hidden=!plain;
+  const port=form && form.querySelector('[name="port"]');
+  if(port && (port.value==='443'||port.value==='80'))port.value=plain?'80':'443';
+  const output=document.getElementById('router-script-output');
+  if(output)output.value='';
 });
 """
 
@@ -2102,14 +2128,19 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 updates = {'router_host':host,'router_port':str(port),
                            'router_user':value('username').strip(),
                            'router_verify_tls':'true' if value('verify_tls')=='1' else 'false'}
-                if value('clear_pin') == '1':
-                    updates['router_tls_pin'] = ''
-                elif value('tls_pin').strip():
-                    updates['router_tls_pin'] = normalize_router_pin(value('tls_pin'))
-                if value('clear_ca') == '1':
-                    updates['router_ca_pem'] = ''
-                elif value('ca_pem').strip():
-                    updates['router_ca_pem'] = validate_router_ca(value('ca_pem'))
+                scheme = value('scheme', setting('router_scheme','https') if value('new_router')!='1' else 'https')
+                if scheme not in ('http','https'):
+                    raise ValueError('Invalid RouterOS REST protocol')
+                updates['router_scheme'] = scheme
+                if scheme == 'https':
+                    if value('clear_pin') == '1':
+                        updates['router_tls_pin'] = ''
+                    elif value('tls_pin').strip():
+                        updates['router_tls_pin'] = normalize_router_pin(value('tls_pin'))
+                    if value('clear_ca') == '1':
+                        updates['router_ca_pem'] = ''
+                    elif value('ca_pem').strip():
+                        updates['router_ca_pem'] = validate_router_ca(value('ca_pem'))
                 if not updates['router_user']:
                     raise ValueError('RouterOS API username is required')
                 if value('password'):
@@ -2452,6 +2483,7 @@ a:hover{text-decoration:underline}
             auditrows = [dict(r) for r in cx.execute('SELECT * FROM audit ORDER BY id DESC LIMIT 12')]
         host,port = get_router_config()
         router_user = setting('router_user')
+        scheme = 'http' if adding else setting('router_scheme','https')
         tls_checked = setting('router_verify_tls','true').lower() in ('true','1','yes')
         ca_configured = bool(setting('router_ca_pem','')) and not adding
         pin_configured = setting('router_tls_pin','') if not adding else ''
@@ -2576,14 +2608,14 @@ a:hover{text-decoration:underline}
         # A single source of truth for RouterOS connection and copyable bootstrap.
         # Never render the stored router password back into HTML.
         script_group = setting('router_api_group','ems-route-group')
-        script_source = setting('router_allow_source','') or default_panel_source()
+        script_source = '' if adding else setting('router_allow_source',default_panel_source())
         script_policy = setting('router_api_policy','write')
         role_read = 'selected' if script_policy == 'read' else ''
         role_write = 'selected' if script_policy != 'read' else ''
         profiles += body
         profiles='<section class="card"><h2 id="profiles-router-title"><span>پروفایل‌های روتر</span> · <span data-i18n-ignore>'+escape(meta['name'])+'</span></h2><p class="muted">پروفایل‌ها و دسترسی کاربران فقط برای همین روتر ذخیره می‌شوند.</p></section>'+profiles
         if adding:
-            host,port,router_user='','443',''
+            host,port,router_user='','80',''
             tls_checked=True
         body = f'''<details class="card" id="router-connection" open>
           <summary>اتصال MikroTik و ساخت کانفیگ REST API</summary>
@@ -2595,13 +2627,16 @@ a:hover{text-decoration:underline}
               <label>حالت روتر<select name="router_mode"><option value="full" {'selected' if adding or meta['mode']=='full' else ''}>Full Route Manager</option><option value="destination" {'selected' if not adding and meta['mode']=='destination' else ''}>Destination Lists Only</option></select></label>
               <label>رنج کاربران IPv4 (CIDR) — در حالت Destination Only لازم نیست<input name="cidrs" value="{escape('' if adding else meta['cidrs'])}" placeholder="10.10.1.0/24, 10.20.1.0/24"></label>
               <label>IP یا DNS روتر<input type="text" name="host" value="{escape(host)}" required></label>
-              <label>پورت HTTPS / www-ssl<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
+              <label>روش اتصال / Connection<select name="scheme" id="router-scheme"><option value="http" {'selected' if scheme=='http' else ''}>HTTP (REST / www)</option><option value="https" {'selected' if scheme=='https' else ''}>HTTPS (REST / www-ssl)</option></select></label>
+              <label>پورت REST<input type="number" name="port" value="{port}" min="1" max="65535" required></label>
               <label>نام کاربری API روتر<input type="text" name="username" value="{escape(router_user)}" required></label>
               <label>رمز API روتر (خالی = بدون تغییر)<input type="password" name="password" autocomplete="new-password" {'required' if adding else ''}></label>
               <label>نام گروه REST API<input type="text" name="api_group" value="{escape(script_group)}" maxlength="40" required></label>
               <label>میزان دسترسی<select name="api_role"><option value="read" {role_read}>فقط مشاهده</option><option value="write" {role_write}>خواندن و تغییر Address List</option></select></label>
-              <label>IP مجاز پنل (CIDR)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
+              <label>IP مجاز پنل (CIDR، اختیاری)<input type="text" name="api_source" value="{escape(script_source)}" placeholder="مثلاً 10.1.1.5/32" inputmode="text"></label>
             </div>
+            <p id="router-http-warning" class="muted" {'hidden' if scheme!='http' else ''}>HTTP: only on an isolated management network or encrypted tunnel; API credentials are not encrypted by HTTP. / HTTP فقط در شبکه مدیریتی ایزوله یا تونل رمزنگاری‌شده؛ رمز API در HTTP رمزنگاری نمی‌شود.</p>
+            <details id="router-tls-options" {'hidden' if scheme=='http' else ''}><summary>Advanced HTTPS settings / تنظیمات پیشرفته HTTPS</summary>
             <label><input type="checkbox" name="verify_tls" value="1" {'checked' if tls_checked else ''}> بررسی گواهی HTTPS</label>
             <label>Router SHA-256 fingerprint / اثر انگشت گواهی روتر<input name="tls_pin" dir="ltr" maxlength="95" value="{escape(pin_configured)}" placeholder="Copy EMS TLS fingerprint from WinBox Terminal"></label>
             <p class="muted">Verify the fingerprint directly in WinBox Terminal before saving. Pinning takes priority over CA verification; changed certificates fail closed. / اثر انگشت را مستقیماً از ترمینال روتر تأیید کنید. با تغییر گواهی اتصال متوقف می‌شود.</p>
@@ -2610,15 +2645,16 @@ a:hover{text-decoration:underline}
             <p class="muted">{'CA saved / گواهی ذخیره شده است؛ خالی = حفظ گواهی' if ca_configured else 'Optional if using fingerprint or public CA / در صورت استفاده از اثر انگشت یا CA عمومی اختیاری است.'}</p>
             <label><input type="checkbox" name="clear_ca" value="1"> Remove saved CA / حذف CA ذخیره‌شده</label>
             <p class="muted">HTTPS verification is recommended. Disable only for temporary isolated troubleshooting / بررسی TLS را فقط برای تست موقت در شبکه ایزوله خاموش کنید.</p>
+            </details>
             <div class="profile-actions">
               <button type="submit">ذخیره اتصال</button>
               <button type="button" class="secondary" data-generate-router-script>تولید اسکریپت کانفیگ روتر</button>
             </div>
             <label>اسکریپت RouterOS قابل کپی<textarea id="router-script-output" rows="24" dir="ltr" style="display:block;width:100%;box-sizing:border-box;min-height:420px;resize:vertical;text-align:left;direction:ltr;font-family:monospace" readonly
-                placeholder="از همین مشخصات، ساخت کاربر و گروه و فعال‌سازی www-ssl با پورت انتخابی تولید می‌شود."></textarea></label>
+                placeholder="Generate one script for the selected REST protocol / تولید اسکریپت روش انتخابی"></textarea></label>
             <button type="button" class="secondary" data-copy-router-script>کپی اسکریپت</button>
             <span id="router-script-status" class="muted" role="status" aria-live="polite" style="display:block;margin-top:10px;white-space:normal"></span>
-            <p class="muted">در اسکریپت، گواهی HTTPS فقط در صورت نبودن روی سرویس ساخته می‌شود. محدودیت IP روی سرویس www-ssl نیز اعمال می‌شود؛ با IP نادرست امکان قطع دسترسی WebFig وجود دارد. برای اسکریپت رمز را دوباره در همین فرم وارد کنید؛ رمز ذخیره‌شده هرگز به مرورگر برنمی‌گردد.</p>
+            <p class="muted">HTTP نیازی به گواهی ندارد و به RouterOS 7.9 یا بالاتر نیاز دارد. HTTPS در صورت نیاز گواهی می‌سازد. محدودیت سرویس و فایروال تغییر نمی‌کنند؛ IP مجاز حساب API اختیاری است. برای تولید اسکریپت رمز را دوباره وارد کنید.</p>
           </form>
         </details>'''
         settings_panel = management+body+'<section class="card"><p class="muted">پورت وب از منوی نصب روی میزبان تغییر می‌کند؛ تغییر NAT یا Port Forward بر عهده مدیر است.</p><code>docker exec -it mikrotik-route-manager ems-list</code></section>'

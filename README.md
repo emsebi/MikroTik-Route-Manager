@@ -63,6 +63,14 @@ Menu: Install, Update, Reset administrator, Show settings, Change web port. Choo
 
 ## Router management and security / راه‌اندازی MikroTik
 
+### Simple HTTP REST / اتصال ساده بدون گواهی
+
+RouterOS 7.9+ supports HTTP REST via `www`. In the router form select HTTP (REST / www), set the existing or chosen HTTP port (default 80), enter a dedicated account, generate one script, run it in WinBox Terminal, and save. No CA or fingerprint is required. Leave the optional source field blank if access restrictions are managed separately; existing service restrictions and firewall rules are not modified. HTTP Basic authentication is not encrypted: use only an isolated management/test network or a trusted encrypted tunnel, never an exposed WAN. HTTPS remains available and existing routers retain their configured protocol; no automatic downgrade occurs.
+
+در RouterOS 7.9 یا بالاتر، روش HTTP (REST / www) را در پنل انتخاب کنید، پورت سرویس (پیش‌فرض 80) و حساب اختصاصی را وارد کنید، یک اسکریپت تولید و در WinBox اجرا کنید و ذخیره بزنید. نیازی به CA یا Fingerprint نیست. در صورت مدیریت جداگانه محدودیت‌ها، فیلد IP مجاز را خالی بگذارید؛ فایروال و محدودیت موجود سرویس تغییر نمی‌کنند. HTTP رمزنگاری ندارد؛ فقط در شبکه مدیریتی ایزوله یا داخل تونل رمزنگاری‌شده استفاده شود، نه اینترنت عمومی. HTTPS همچنان قابل انتخاب است و ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
+
+### HTTPS REST / اتصال رمزنگاری‌شده
+
 1. In Admin > MikroTik connection, enter the router IP/DNS, existing HTTPS port, a dedicated API username/password and the panel source IPv4/CIDR.
 2. Generate the single RouterOS script and run it as a trusted administrator in WinBox Terminal. It creates/signs a CA and server certificate only when the HTTPS service lacks a certificate, creates the API account, and prints `EMS TLS fingerprint`. Existing service certificates and service source restrictions are preserved; the chosen port is applied.
 3. Copy the SHA-256 fingerprint directly from the trusted terminal into the panel and save. No CA file transfer or disabled certificate verification is required. The panel checks the exact certificate before sending credentials. A changed certificate must be verified and pinned again. Public CA or pasted CA PEM is also supported.

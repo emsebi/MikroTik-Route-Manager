@@ -35,6 +35,14 @@ docker compose up -d --build
 
 ## ۳) راه‌اندازی با یک اسکریپت / Single RouterOS bootstrap script
 
+### Simple HTTP REST / اتصال ساده بدون گواهی
+
+RouterOS 7.9+ supports HTTP REST via `www`. In the router form select HTTP (REST / www), set the existing or chosen HTTP port (default 80), enter a dedicated account, generate one script, run it in WinBox Terminal, and save. No CA or fingerprint is required. Leave the optional source field blank if access restrictions are managed separately; existing service restrictions and firewall rules are not modified. HTTP Basic authentication is not encrypted: use only an isolated management/test network or a trusted encrypted tunnel, never an exposed WAN. HTTPS remains available and existing routers retain their configured protocol; no automatic downgrade occurs.
+
+در RouterOS 7.9 یا بالاتر، روش HTTP (REST / www) را در پنل انتخاب کنید، پورت سرویس (پیش‌فرض 80) و حساب اختصاصی را وارد کنید، یک اسکریپت تولید و در WinBox اجرا کنید و ذخیره بزنید. نیازی به CA یا Fingerprint نیست. در صورت مدیریت جداگانه محدودیت‌ها، فیلد IP مجاز را خالی بگذارید؛ فایروال و محدودیت موجود سرویس تغییر نمی‌کنند. HTTP رمزنگاری ندارد؛ فقط در شبکه مدیریتی ایزوله یا داخل تونل رمزنگاری‌شده استفاده شود، نه اینترنت عمومی. HTTPS همچنان قابل انتخاب است و ارتباط روترهای قبلی خودکار تغییر نمی‌کند.
+
+### HTTPS REST / اتصال رمزنگاری‌شده
+
 در پنل Admin > MikroTik connection، مشخصات اتصال و پورت فعلی HTTPS را وارد کنید، Generate Script را بزنید و کل اسکریپت را در WinBox Terminal اجرا کنید. مقدار `EMS TLS fingerprint` را از ترمینال معتبر در فیلد Fingerprint پنل قرار دهید و ذخیره کنید. اگر گواهی تغییر کند اتصال تا تأیید اثر انگشت جدید متوقف می‌شود. روش جایگزین: وارد کردن CA عمومی PEM در همان پنل. گواهی و محدودیت IP موجود سرویس حفظ می‌شود؛ پورت انتخابی اعمال می‌شود. حساب API به IP پنل محدود می‌شود ولی فایروال نیز ضروری است.
 
 Enter the existing HTTPS port and dedicated account in the web form, generate one script, run it in trusted WinBox Terminal, then copy its SHA-256 fingerprint into the panel and save. Pinning verifies the certificate before sending credentials. Existing service certificates and source restrictions are preserved. For manual deployments only, the following commands remain available:
