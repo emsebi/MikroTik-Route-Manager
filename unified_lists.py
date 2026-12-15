@@ -2,6 +2,8 @@
 import json
 import html
 import ipaddress
+import os
+from concurrent.futures import ThreadPoolExecutor
 import re
 import secrets
 import threading
@@ -15,6 +17,13 @@ LOCK = threading.RLock()
 BUSY = set()
 TELEGRAM = (62041, 59930, 44907)
 CACHE_TTL = 300
+ASN_WORKERS = 4
+
+def router_workers():
+    try:
+        return max(1,min(4,int(os.getenv('EMS_DESTINATION_WORKERS','3'))))
+    except ValueError:
+        return 3
 
 def esc(x):
     return html.escape(str(x), quote=True)
@@ -227,37 +236,48 @@ def fetch_asn(asn,fetch=None):
             errors.append(host+': '+str(exc)[:180])
     raise RuntimeError('AS'+str(asn)+' · '+'; '.join(errors))
 
-def collect(a,asns):
-    """Share fresh ASN results across lists. Keep last verified result on failure."""
+def collect(a,asns,progress=None):
+    """Fetch independent ASNs concurrently; update SQLite on the caller thread."""
     wanted=set()
     errors=[]
     missing=[]
     detail=[]
     by_asn={}
-    for asn in sorted(asns):
-        old=cached(a,asn)
-        try:
-            if old and time.time()-old['fetched']<CACHE_TTL:
+    ordered=sorted(asns)
+    old_by_asn={asn:cached(a,asn) for asn in ordered}
+    if progress:
+        progress('Fetching ASNs',0,len(ordered))
+    with ThreadPoolExecutor(max_workers=ASN_WORKERS) as pool:
+        pending={asn:pool.submit(fetch_asn,asn) for asn,old in old_by_asn.items()
+                 if not old or time.time()-old['fetched']>=CACHE_TTL}
+        for index,asn in enumerate(ordered,1):
+            old=old_by_asn[asn]
+            try:
+                if asn not in pending:
+                    ips=checked(json.loads(old['prefixes']))
+                    provider=old['provider']
+                else:
+                    ips,provider=pending[asn].result()
+                    with a.admin_db() as cx:
+                        cx.execute("""INSERT INTO unified_asn_cache(asn,prefixes,fetched,provider)
+                                   VALUES(?,?,?,?) ON CONFLICT(asn) DO UPDATE SET
+                                   prefixes=excluded.prefixes,fetched=excluded.fetched,provider=excluded.provider""",
+                                   (asn,json.dumps(sorted(ips)),int(time.time()),provider))
+                detail.append({'asn':asn,'count':len(ips),'status':'OK','source':provider})
+            except Exception as exc:
+                errors.append(str(exc)[:400])
+                if not old:
+                    missing.append(asn)
+                    detail.append({'asn':asn,'count':0,'status':'Failed'})
+                    if progress:
+                        progress('Fetching ASNs',index,len(ordered))
+                    continue
                 ips=checked(json.loads(old['prefixes']))
-                provider=old['provider']
-            else:
-                ips,provider=fetch_asn(asn)
-                with a.admin_db() as cx:
-                    cx.execute("""INSERT INTO unified_asn_cache(asn,prefixes,fetched,provider)
-                               VALUES(?,?,?,?) ON CONFLICT(asn) DO UPDATE SET
-                               prefixes=excluded.prefixes,fetched=excluded.fetched,provider=excluded.provider""",
-                               (asn,json.dumps(sorted(ips)),int(time.time()),provider))
-            detail.append({'asn':asn,'count':len(ips),'status':'OK','source':provider})
-        except Exception as exc:
-            errors.append(str(exc)[:400])
-            if not old:
-                missing.append(asn)
-                detail.append({'asn':asn,'count':0,'status':'Failed'})
-                continue
-            ips=checked(json.loads(old['prefixes']))
-            detail.append({'asn':asn,'count':len(ips),'status':'Cached','source':old['provider']})
-        wanted.update(ips)
-        by_asn[asn]=ips
+                detail.append({'asn':asn,'count':len(ips),'status':'Cached','source':old['provider']})
+            wanted.update(ips)
+            by_asn[asn]=ips
+            if progress:
+                progress('Fetching ASNs',index,len(ordered))
     return wanted,errors,missing,detail,by_asn
 
 def queue(a,lid):
@@ -298,19 +318,32 @@ def update(a,lid):
         with a.admin_db() as cx:
             cx.execute("UPDATE unified_destinations SET attempted=?,status='Updating' WHERE id=?",(int(time.time()),lid))
         result={}
+        started=time.monotonic()
+        last_progress=[None,-1.0]
+        def progress(stage,done,total):
+            now=time.monotonic()
+            if stage==last_progress[0] and done!=total and now-last_progress[1]<1:
+                return
+            last_progress[:]=[stage,now]
+            snapshot=dict(result,progress={'stage':stage,'done':done,'total':total,
+                                            'elapsed':round(now-started,1)})
+            with a.admin_db() as cx:
+                cx.execute("UPDATE unified_destinations SET result=? WHERE id=?",
+                           (json.dumps(snapshot),lid))
         messages=[]
         all_ok=False
         try:
             sources=json.loads(row['sources'])
             nums={n for _,values in sources for n in values}
-            ips,errors,missing,detail,by_asn=collect(a,nums)
+            ips,errors,missing,detail,by_asn=collect(a,nums,progress)
+            fetch_elapsed=round(time.monotonic()-started,1)
             provenance={}
             for label,values in sources:
                 for asn in values:
                     for ip in by_asn.get(asn,()):
                         provenance.setdefault((row['address'],ip),set()).add((asn,label))
             comments={key:dst.annotated_comment(dst.MARKER,values) for key,values in provenance.items()}
-            result={'prefixes':len(ips),'sources':detail}
+            result={'prefixes':len(ips),'sources':detail,'fetch_seconds':fetch_elapsed}
             messages.extend(errors)
             if missing:
                 messages.append('No verified snapshot for '+', '.join('AS'+str(n) for n in missing)+'; previous entries retained')
@@ -319,6 +352,7 @@ def update(a,lid):
             # When a source is stale, do not delete any old router entries or
             # replace an existing file with potentially incomplete data.
             if row['router']:
+                router_started=time.monotonic()
                 try:
                     if row['router'] not in {r['id'] for r in a.routers()}:
                         raise ValueError('Router was archived')
@@ -326,11 +360,16 @@ def update(a,lid):
                         if row['address'] in {o['list_name'] for o in a.all_options()}:
                             raise ValueError('Destination/source profile collision')
                         stats=dst.sync({'snapshot':row['address']},a.router_request,
-                                       lambda key:ips,{'snapshot':None},allow_remove=not errors,comments=comments)
+                                       lambda key:ips,{'snapshot':None},allow_remove=not errors,comments=comments,
+                                       workers=router_workers(),progress=progress)
                     result['router']=stats
                 except Exception as exc:
                     messages.append('Router: '+str(exc)[:350])
+                finally:
+                    result['router_seconds']=round(time.monotonic()-router_started,1)
             if row['filename']:
+                file_started=time.monotonic()
+                progress('Publishing file',0,0)
                 try:
                     if errors:
                         raise ValueError('Upstream incomplete; last published file retained')
@@ -338,9 +377,12 @@ def update(a,lid):
                     result['file']='Published'
                 except Exception as exc:
                     messages.append('File: '+str(exc)[:350])
+                finally:
+                    result['file_seconds']=round(time.monotonic()-file_started,1)
             all_ok=not messages
         except Exception as exc:
             messages.append(str(exc)[:400])
+        result['elapsed_seconds']=round(time.monotonic()-started,1)
         status='Success' if all_ok else 'Partial / failed: '+' | '.join(messages)
         with a.admin_db() as cx:
             cx.execute("""UPDATE unified_destinations SET status=?,result=?,
@@ -426,6 +468,11 @@ def render(a,csrf,base,selected=''):
         out+='<p>'+esc(router_names.get(row['router'],'Archived' if row['router'] else 'None'))+' · '+esc(row['filename']+'.rsc' if row['filename'] else '—')+'</p>'
         out+='<p role="status">'+esc('Paused' if row['paused'] else row['status'])+'</p><p class="muted">Prefixes: '+str(result.get('prefixes','—'))+' · Added: '+str(stats.get('added','—'))+' · Removed: '+str(stats.get('removed','—'))+' · Last success: '+stamp(row['last_success'])+' · Last attempt: '+stamp(row['attempted'])+'</p>'
         out+='<p class="muted">'+esc(' | '.join(label+': '+', '.join('AS'+str(n) for n in nums) for label,nums in json.loads(row['sources'])))+'</p>'
+        if row['status']=='Updating' and result.get('progress'):
+            p=result['progress']
+            out+='<p class="muted" dir="ltr">'+esc(p['stage'])+' · '+str(p['done'])+'/'+str(p['total'])+' · '+str(p['elapsed'])+' s</p>'
+        if 'elapsed_seconds' in result:
+            out+='<p class="muted" dir="ltr">Time: '+str(result['elapsed_seconds'])+' s · ASN: '+str(result.get('fetch_seconds','—'))+' s · Router: '+str(result.get('router_seconds','—'))+' s · File: '+str(result.get('file_seconds','—'))+' s</p>'
         if result.get('sources'):
             out+='<details><summary>ASN status / وضعیت منابع</summary><table><tr><th>ASN</th><th>Prefixes</th><th>Status</th></tr>'+''.join('<tr><td>AS'+str(x['asn'])+'</td><td>'+str(x['count'])+'</td><td>'+esc(x['status'])+'</td></tr>' for x in result['sources'])+'</table></details>'
         field=csrf+'<input type="hidden" name="list_id" value="'+esc(row['id'])+'">'

@@ -1,5 +1,7 @@
 """Router-scoped storage and destination reconciliation for RouterOS 7."""
 import ipaddress
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import urllib.request
@@ -138,7 +140,39 @@ def annotated_comment(marker, sources):
         return raw[:237].decode('utf-8',errors='ignore').rstrip()+'...'
     return raw.decode('utf-8')
 
-def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comments=None):
+def run_writes(request, jobs, workers=1, progress=None):
+    """Bound in-flight writes, preserve router ContextVar, and stop after a failed batch.
+    Never retry a mutation whose outcome is unknown.
+    """
+    workers=max(1,min(4,int(workers)))
+    total=len(jobs)
+    if progress:
+        progress(0,total)
+    if workers==1:
+        for i,(method,path,payload) in enumerate(jobs,1):
+            if payload is None:
+                request(method,path)
+            else:
+                request(method,path,payload)
+            if progress:
+                progress(i,total)
+        return
+    def invoke(job):
+        method,path,payload=job
+        if payload is None:
+            return request(method,path)
+        return request(method,path,payload)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for offset in range(0,total,workers):
+            batch=jobs[offset:offset+workers]
+            futures=[pool.submit(contextvars.copy_context().run,invoke,job) for job in batch]
+            # Resolve all submitted writes before proceeding to the next batch/phase.
+            for future in futures:
+                future.result()
+            if progress:
+                progress(offset+len(batch),total)
+
+def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comments=None, workers=1, progress=None):
     """Add and verify before removing stale owned static entries.
     Only configured lists are reconciled; disabling/renaming a list never deletes it.
     """
@@ -164,26 +198,34 @@ def sync(config, request, loader=prefixes, catalog=None, allow_remove=True, comm
     comments=comments or {}
     added=removed=0
     stats={name:{'added':0,'removed':0,'prefixes':len(ips)} for name,ips in desired.items()}
-    for name,ip in sorted(wanted-stable):
-        request('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':comments.get((name,ip),MARKER)})
+    pending=sorted(wanted-stable)
+    run_writes(request,[('PUT','ip/firewall/address-list',{'list':name,'address':ip,'comment':comments.get((name,ip),MARKER)}) for name,ip in pending],
+               workers, (lambda n,t:progress('Adding',n,t)) if progress else None)
+    for name,ip in pending:
         added+=1
         stats[name]['added']+=1
+    if progress: progress('Verifying additions',0,0)
     verified=read()
     stable={key(row) for row in verified if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(stable):
         raise RuntimeError('New prefixes not verified; previous entries retained')
     # Update annotations in place only for managed static records.
     # An incomplete snapshot must not overwrite previously complete annotations.
+    patches=[]
     if allow_remove:
         for row in verified:
             note=comments.get(key(row))
             if note and owned(row) and row.get('.id') and row.get('comment')!=note:
-                request('PATCH','ip/firewall/address-list/'+row['.id'],{'comment':note})
-    for row in verified:
-        if allow_remove and row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id'):
-            request('DELETE','ip/firewall/address-list/'+row['.id'])
-            removed+=1
-            stats[row['list']]['removed']+=1
+                patches.append(('PATCH','ip/firewall/address-list/'+row['.id'],{'comment':note}))
+    run_writes(request,patches,workers,(lambda n,t:progress('Updating comments',n,t)) if progress else None)
+    stale=[row for row in verified if allow_remove and row.get('list') in desired and owned(row) and key(row) not in wanted and row.get('.id')]
+    # Deletion remains sequential and starts only after all additions are verified.
+    run_writes(request,[('DELETE','ip/firewall/address-list/'+row['.id'],None) for row in stale],
+               1,(lambda n,t:progress('Removing stale',n,t)) if progress else None)
+    for row in stale:
+        removed+=1
+        stats[row['list']]['removed']+=1
+    if progress: progress('Final verification',0,0)
     final=read()
     final_stable={key(row) for row in final if str(row.get('dynamic','false')).lower() not in ('true','yes','1') and str(row.get('disabled','false')).lower() not in ('true','yes','1')}
     if not wanted.issubset(final_stable) or (allow_remove and any(row.get('list') in desired and owned(row) and key(row) not in wanted for row in final)):
