@@ -106,8 +106,8 @@ install_app() {
     if docker container inspect mikrotik-route-manager >/dev/null 2>&1; then echo 'Existing Route Manager container found. Do not replace it with a fresh installation.'; exit 1; fi
     local port
     port="$(choose_port 8088)"
-    printf 'PANEL_BIND=0.0.0.0\nPANEL_PORT=%s\nADMIN_PASSWORD=admin\n' "$port" > .env
-    echo 'Fresh installation: admin / admin; change the password immediately on first login.'
+    printf 'PANEL_BIND=0.0.0.0\nPANEL_PORT=%s\n' "$port" > .env
+    echo 'Fresh installation: create the administrator password in the web panel.'
     echo 'Restrict the published port to trusted clients before starting the service.'
   fi
   docker compose -p "$PROJECT" build route-manager
