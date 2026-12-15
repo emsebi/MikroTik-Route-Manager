@@ -1841,6 +1841,8 @@ document.addEventListener('change', function(event){
 
 
 function unifiedClick(event){
+  const refresh=event.target.closest('[data-unified-refresh]');
+  if(refresh){event.preventDefault();location.hash='destinations';location.reload();return true;}
   const btn=event.target.closest('[data-unified-add],[data-unified-add-preset],[data-unified-remove],[data-unified-copy]');
   if(!btn)return false;
   if(btn.hasAttribute('data-unified-copy')){
@@ -2290,10 +2292,14 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
                 lid=value('list_id')
                 if action=='save':
                     sources=unified.validate_sources(values.get('asn_label',[]),values.get('asn_value',[]))
-                    unified.save(UNIFIED_APP,lid,value('label'),value('address'),value('target_router'),sources,
-                                 value('filename') if value('publish')=='1' else '',value('auto')=='1')
+                    if value('publish')=='1' and not value('filename').strip():
+                        raise ValueError('Enter the publication file name')
+                    lid=unified.save(UNIFIED_APP,lid,value('label'),value('address'),value('target_router'),sources,
+                                     value('filename') if value('publish')=='1' else '',value('auto')=='1')
+                    if value('update_now')=='1':
+                        unified.queue(UNIFIED_APP,lid)
                 elif action=='update':
-                    unified.update(UNIFIED_APP,lid)
+                    unified.queue(UNIFIED_APP,lid)
                 elif action in ('pause','resume','delete'):
                     unified.change(UNIFIED_APP,lid,action)
                 else:
@@ -2541,7 +2547,7 @@ form{margin:0}.ok{font-size:12px;color:#1b8250;margin:0 0 11px}
             elif path.startswith(('/admin/destinations/','/admin/lists/')):
                 back+='#destinations'
             elif path.startswith('/admin/feeds/'):
-                back+='#exports'
+                back+='#destinations' if unified.migrated(UNIFIED_APP) else '#exports'
             elif path.startswith('/admin/router'):
                 back+='#settings'
             self.send_html(render('<section class="card"><h2>تغییر انجام نشد</h2><p>'+escape(exc)+'</p><p><a href="'+escape(back)+'">بازگشت</a></p></section>'),400)
@@ -3130,6 +3136,7 @@ def poll_loop():
 def run():
     init_db()
     unified.migrate(UNIFIED_APP)
+    unified.recover(UNIFIED_APP)
     cleanup_disabled_feeds()
     server = ThreadingHTTPServer((HOST,PORT),Handler)
     server.cookie_key = session_secret()
