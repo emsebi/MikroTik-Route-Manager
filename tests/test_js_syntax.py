@@ -45,7 +45,7 @@ const values = {
   password: 'secret$"test', api_group: 'ems-group',
   api_source: '10.8.1.5/32', api_role: 'write'
 };
-const output = {value:''};
+const output = {value:'',style:{},scrollHeight:740};
 const status = {textContent:''};
 const form = {querySelector(selector) {
   const match = selector.match(/\[name="([^"]+)"\]/);
@@ -67,14 +67,17 @@ const target={closest(selector) {
 listener({target});
 for(const part of [
   '/ip service set $emsService port=9443 disabled=no',
-  'available-from=10.8.1.5/32',
   'address=10.8.1.5/32',
   'name="ems-group"',
   'name="ems-api"',
   'policy=read,write,api,rest-api',
   'www-ssl',
-  '/certificate sign'
+  '/certificate sign',
+  'ca="EMS-REST-CA"',
+  'EMS TLS fingerprint:'
 ]) if(!output.value.includes(part))throw new Error('Missing '+part);
+if(output.value.includes('available-from=') || output.value.includes('/ip service set $emsService address='))throw new Error('Existing service restrictions must be preserved');
+if(output.style.height!=='748px')throw new Error('Script textarea should resize');
 if(!output.value.includes('secret'+String.fromCharCode(92,36)))throw new Error('dollar not escaped');
 if(!output.value.includes(String.fromCharCode(92,34)+'test'))throw new Error('quote not escaped');
 """, encoding='utf-8')
