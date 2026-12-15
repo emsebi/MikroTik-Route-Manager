@@ -135,23 +135,7 @@ class UnifiedTest(unittest.TestCase):
 
     def test_comments_are_bounded_and_rsc_encoded(self):
         import feed_exports as f
-        label='فارسی "
-        payload=json.dumps({'status':'ok','data':{'prefixes':[{'prefix':'8.8.8.0/24'}]}}).encode()
-        with patch.object(app.dst,'fetch_bytes',side_effect=[OSError('first'),OSError('second'),payload]) as fetch:
-            prefixes,provider=u.fetch_asn(15169)
-            self.assertEqual(prefixes,{'8.8.8.0/24'})
-            self.assertEqual(provider,'data.stat.ripe.net')
-            self.assertEqual(fetch.call_count,3)
-        body,scheduler=u.download_script('http://192.0.2.10:8088','example')
-        self.assertIn('http://192.0.2.10:8088/exports/example.rsc',body)
-        self.assertLess(body.index('status'),body.index('/import'))
-        self.assertNotIn('check-certificate',body)
-        self.assertIn('interval=1d',scheduler)
-        self.assertIn(u.ros_quote(body),scheduler)
-        self.assertIn('check-certificate=yes',u.download_script('https://example.org','example')[0])
-        with self.assertRaises(ValueError):
-            u.download_script('http://example.org/path','example')
- + chr(92) + ' newline\n' + 'x'*500
+        label='فارسی ' + chr(34) + chr(36) + chr(92) + ' newline\n' + 'x'*500
         note=app.dst.annotated_comment('EMS-FEED:test',[(15169,label)])
         self.assertLessEqual(len(note.encode('utf-8')),240)
         self.assertNotIn('\n',note)
