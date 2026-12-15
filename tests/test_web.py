@@ -294,6 +294,28 @@ class WebTest(unittest.TestCase):
                             if o['id'] in app.selection_for('ppp:TEST')}
             self.assertEqual(active_lists,{'VPN1'})
 
+    def test_user_homepage_is_not_admin_login(self):
+        # A configured system never redirects the user landing page to admin login.
+        with self.opener.open(self.url+'/',timeout=5) as response:
+            self.assertEqual(response.geturl(),self.url+'/')
+            page=response.read().decode()
+        self.assertIn('href="/login"',page)
+        self.assertIn('اتصال فعالی برای این دستگاه پیدا نشد.',page)
+        self.assertNotIn('action="/login"',page)
+        with self.opener.open(self.url+'/admin',timeout=5) as response:
+            self.assertEqual(response.geturl(),self.url+'/login')
+            self.assertIn('action="/login"',response.read().decode())
+        # User-facing URL printed by the actual installer, without running Docker.
+        import subprocess
+        source=(SOURCE.parent/'install.sh').read_text()
+        start=source.index('show_url() {')
+        end=source.index('\nport_busy() {',start)
+        (app.BASE/'.env').write_text('PANEL_BIND=127.0.0.1\nPANEL_PORT=8088\n')
+        output=subprocess.check_output(['bash','-c',source[start:end]+'\nshow_url'],cwd=app.BASE,text=True)
+        self.assertIn('User panel: http://127.0.0.1:8088/\n',output)
+        self.assertIn('Administration: http://127.0.0.1:8088/admin\n',output)
+        self.assertNotIn('8088/login',output)
+
     def test_compact_profile_cards_and_highlight_active_on_mobile(self):
         gid=app.save_group('Germany',['GER-LIST'],icon='🇩🇪')
         app.save_user_groups('ppp:TEST',[gid])
@@ -301,7 +323,10 @@ class WebTest(unittest.TestCase):
         with mock.patch.object(app,'active_sessions',return_value=sessions), \
              mock.patch.object(app,'reconcile_session',return_value={
                  'added':[],'removed':[],'unmanaged_overlap':[]}):
-            page=self.opener.open(self.url+'/',timeout=5).read().decode()
+            with self.opener.open(self.url+'/',timeout=5) as response:
+                self.assertEqual(response.geturl(),self.url+'/')
+                page=response.read().decode()
+            self.assertNotIn('action="/login"',page)
             self.assertIn('class="profile-grid"',page)
             self.assertIn('class="profile-tile',page)
             self.assertIn('aria-current="true"',page)

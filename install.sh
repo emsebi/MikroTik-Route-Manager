@@ -48,17 +48,23 @@ show_url() {
   bind="${bind:-0.0.0.0}"
   port="${port:-8088}"
   if [[ "$bind" == 0.0.0.0 ]]; then
-    echo "Panel: http://SERVER_IP:${port}/login (all IPv4 interfaces)"
+    echo "User panel: http://SERVER_IP:${port}/ (all IPv4 interfaces)"
+    echo "Administration: http://SERVER_IP:${port}/admin"
     if command -v hostname >/dev/null; then
       for ip in $(hostname -I 2>/dev/null || true); do
-        [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "  http://${ip}:${port}/login"
+        if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "  User panel: http://${ip}:${port}/"
+          echo "  Administration: http://${ip}:${port}/admin"
+        fi
       done
     fi
   else
-    echo "Panel: http://${bind}:${port}/login"
+    echo "User panel: http://${bind}:${port}/"
+    echo "Administration: http://${bind}:${port}/admin"
   fi
-  echo 'First install: open /login, create your admin password, and configure the router in the web panel.'
-  echo 'Existing install: sign in with your saved account. Keep access restricted.'
+  echo 'Users: connect to VPN or HotSpot and open the User panel; no additional login.'
+  echo 'First install: open Administration and create your admin password once.'
+  echo 'Existing install: administration requires your saved account; users do not sign in again.'
   echo 'If using PANEL_PUBLIC_URL or a reverse proxy, update its upstream after a port change.'
 }
 port_busy() {
