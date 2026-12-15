@@ -91,8 +91,10 @@ with sync_playwright() as p:
         expect(card.locator('[role=status]')).to_have_text('Success')
         result=context.request.get(BASE+'/exports/acceptance.rsc')
         assert result.status==200 and '8.8.8.0/24' in result.text() and '157.240.0.0/16' in result.text()
+        assert 'EMS-FEED:acceptance | AS15169 Google' in result.text()
+        assert 'EMS-FEED:acceptance | AS32934 Meta' in result.text()
         subprocess.run(['docker','exec','mikrotik-route-manager','python','-c',
-            "import app; r=app.router_request('GET','ip/firewall/address-list'); assert {x['address'] for x in r if x['list']=='DST-ACCEPTANCE'}=={'8.8.8.0/24','157.240.0.0/16'}"],check=True)
+            "import app; r=app.router_request('GET','ip/firewall/address-list'); assert {x['address']:x['comment'] for x in r if x['list']=='DST-ACCEPTANCE'}=={'8.8.8.0/24':'EMS-DST:v1 | AS15169 Google','157.240.0.0/16':'EMS-DST:v1 | AS32934 Meta'}"],check=True)
         page.screenshot(path=str(OUT/'destination-success.png'),full_page=True)
         page.locator('[data-admin-tab="settings"]').click()
         page.screenshot(path=str(OUT/'router-connected.png'),full_page=True)

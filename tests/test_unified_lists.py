@@ -95,6 +95,63 @@ class UnifiedTest(unittest.TestCase):
         self.assertTrue(any(r['address']=='8.8.8.0/24' for r in fake.rows))
         self.assertIn('No verified snapshot',u.get(self.a,lid)['status'])
 
+    def test_exact_asn_comments_and_ownership_migration(self):
+        u.migrate(self.a)
+        lid=u.save(self.a,'','Messengers','DST','main',
+                   [['Google',[15169]],['Meta',[32934]]],'messengers',False)
+        class CommentRouter(FakeRouter):
+            def __call__(self,method,path,payload=None,timeout=8):
+                if method=='PATCH':
+                    self.calls.append((method,path,payload))
+                    row=next(r for r in self.rows if r['.id']==path.rsplit('/',1)[1])
+                    row.update(payload)
+                    return row
+                return super().__call__(method,path,payload,timeout)
+        router=CommentRouter()
+        router.rows=[
+            {'.id':'old','list':'DST','address':'8.8.8.0/24','comment':app.dst.MARKER},
+            {'.id':'manual','list':'DST','address':'157.240.0.0/16','comment':'My own note'},
+            {'.id':'stale','list':'DST','address':'1.1.1.0/24','comment':app.dst.MARKER+' | AS15169 Google'},
+            {'.id':'other','list':'DST','address':'9.9.9.0/24','comment':'EMS-FEED:other | AS15169 Google'}]
+        def fetch(asn):
+            if asn==15169:
+                return {'8.8.8.0/24','8.8.4.0/24'},'fixture'
+            return {'8.8.8.0/24','157.240.0.0/16'},'fixture'
+        with patch.object(app,'router_request',side_effect=router), patch.object(u,'fetch_asn',side_effect=fetch):
+            u.update(self.a,lid)
+            self.assertEqual(u.get(self.a,lid)['status'],'Success')
+            before=len([x for x in router.calls if x[0] in ('PUT','PATCH','DELETE')])
+            u.update(self.a,lid)
+            self.assertEqual(before,len([x for x in router.calls if x[0] in ('PUT','PATCH','DELETE')]))
+        by_ip={x['address']:x for x in router.rows}
+        self.assertEqual(by_ip['8.8.8.0/24']['.id'],'old')
+        self.assertEqual(by_ip['8.8.8.0/24']['comment'],'EMS-DST:v1 | AS15169 Google; AS32934 Meta')
+        self.assertEqual(by_ip['8.8.4.0/24']['comment'],'EMS-DST:v1 | AS15169 Google')
+        self.assertEqual(by_ip['157.240.0.0/16']['comment'],'My own note')
+        self.assertNotIn('1.1.1.0/24',by_ip)
+        self.assertIn('9.9.9.0/24',by_ip)
+        self.assertIn('EMS-FEED:messengers | AS15169 Google; AS32934 Meta',app.feed_path('messengers').read_text())
+        self.assertIn('EMS-FEED:messengers | AS32934 Meta',app.feed_path('messengers').read_text())
+
+    def test_comments_are_bounded_and_rsc_encoded(self):
+        import feed_exports as f
+        label='فارسی ' + chr(34) + chr(36) + chr(92) + ' newline\n' + 'x'*500
+        note=app.dst.annotated_comment('EMS-FEED:test',[(15169,label)])
+        self.assertLessEqual(len(note.encode('utf-8')),240)
+        self.assertNotIn('\n',note)
+        quoted=f.ros_string(note)
+        self.assertTrue(quoted.isascii())
+        self.assertIn(r'\22',quoted)
+        self.assertIn(r'\24',quoted)
+        self.assertIn(r'\5C',quoted)
+        self.assertIn(r'\D9',quoted)
+        rendered=f.render('test',{'DST':{'8.8.8.8/32'}},{('DST','8.8.8.8/32'):{(15169,label)}}).decode('ascii')
+        self.assertIn('DST|8.8.8.8',rendered)
+        self.assertIn('ownerPrefix',rendered)
+        self.assertIn('comment=$newNote',rendered)
+        self.assertTrue(app.dst.owner_comment('EMS-DST:v1 | AS15169 Google',app.dst.MARKER))
+        self.assertFalse(app.dst.owner_comment('EMS-DST:v10 | AS15169 Google',app.dst.MARKER))
+
     def test_retry_ripe_and_safe_scripts(self):
         payload=json.dumps({'status':'ok','data':{'prefixes':[{'prefix':'8.8.8.0/24'}]}}).encode()
         with patch.object(app.dst,'fetch_bytes',side_effect=[OSError('first'),OSError('second'),payload]) as fetch:

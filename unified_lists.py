@@ -233,6 +233,7 @@ def collect(a,asns):
     errors=[]
     missing=[]
     detail=[]
+    by_asn={}
     for asn in sorted(asns):
         old=cached(a,asn)
         try:
@@ -256,7 +257,8 @@ def collect(a,asns):
             ips=checked(json.loads(old['prefixes']))
             detail.append({'asn':asn,'count':len(ips),'status':'Cached','source':old['provider']})
         wanted.update(ips)
-    return wanted,errors,missing,detail
+        by_asn[asn]=ips
+    return wanted,errors,missing,detail,by_asn
 
 def queue(a,lid):
     with LOCK:
@@ -299,8 +301,15 @@ def update(a,lid):
         messages=[]
         all_ok=False
         try:
-            nums={n for _,values in json.loads(row['sources']) for n in values}
-            ips,errors,missing,detail=collect(a,nums)
+            sources=json.loads(row['sources'])
+            nums={n for _,values in sources for n in values}
+            ips,errors,missing,detail,by_asn=collect(a,nums)
+            provenance={}
+            for label,values in sources:
+                for asn in values:
+                    for ip in by_asn.get(asn,()):
+                        provenance.setdefault((row['address'],ip),set()).add((asn,label))
+            comments={key:dst.annotated_comment(dst.MARKER,values) for key,values in provenance.items()}
             result={'prefixes':len(ips),'sources':detail}
             messages.extend(errors)
             if missing:
@@ -317,7 +326,7 @@ def update(a,lid):
                         if row['address'] in {o['list_name'] for o in a.all_options()}:
                             raise ValueError('Destination/source profile collision')
                         stats=dst.sync({'snapshot':row['address']},a.router_request,
-                                       lambda key:ips,{'snapshot':None},allow_remove=not errors)
+                                       lambda key:ips,{'snapshot':None},allow_remove=not errors,comments=comments)
                     result['router']=stats
                 except Exception as exc:
                     messages.append('Router: '+str(exc)[:350])
@@ -325,7 +334,7 @@ def update(a,lid):
                 try:
                     if errors:
                         raise ValueError('Upstream incomplete; last published file retained')
-                    feeds.publish(a.BASE/'exports',row['filename'],feeds.render(row['filename'],{row['address']:ips}))
+                    feeds.publish(a.BASE/'exports',row['filename'],feeds.render(row['filename'],{row['address']:ips},provenance))
                     result['file']='Published'
                 except Exception as exc:
                     messages.append('File: '+str(exc)[:350])
