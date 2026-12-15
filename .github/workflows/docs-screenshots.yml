@@ -58,7 +58,15 @@ jobs:
               app.save_router_meta('Lab Router B','',{'router_host':'192.0.2.2','router_port':'443','router_user':'demo-api','router_pass':'demo-not-a-real-secret','router_verify_tls':'true'},True,mode='destination')
               app.save_destinations({'telegram':'DST-TELEGRAM','meta':'DST-META','google':'DST-GOOGLE'})
               app.save_settings(destination_auto='1',destination_interval='24',destination_state='success',destination_attempt='1797076800',destination_last='1797076800',destination_status=app.json.dumps({'added':3,'removed':0,'prefixes':4,'lists':{'DST-TELEGRAM':{'added':1,'removed':0,'prefixes':1},'DST-META':{'added':1,'removed':0,'prefixes':1},'DST-GOOGLE':{'added':1,'removed':0,'prefixes':2}}}))
-              app.dst.prefixes=lambda key,**kwargs: {'telegram':{'91.108.4.0/22'},'meta':{'157.240.0.0/16'},'google':{'8.8.8.0/24','8.8.4.0/24'}}[key]
+              def fixture_prefixes(key,**kwargs):
+                  if key=='asn':
+                      asn=kwargs['catalog']['asn'][1][0]
+                      if asn in app.unified.TELEGRAM: return {'91.108.4.0/22'}
+                      if asn==32934: return {'157.240.0.0/16'}
+                      if asn in (15169,36040): return {'8.8.8.0/24','8.8.4.0/24'}
+                      raise AssertionError('Unexpected fixture ASN')
+                  return {'telegram':{'91.108.4.0/22'},'meta':{'157.240.0.0/16'},'google':{'8.8.8.0/24','8.8.4.0/24'}}[key]
+              app.dst.prefixes=fixture_prefixes
               app.feed_save('DST-VPN',{'telegram':'DST-TELEGRAM','meta':'DST-META','google':'DST-GOOGLE'},True)
               app.generate_feed('DST-VPN')
               app.feed_save('Paused-Example',{'meta':'DST-META'},True)
