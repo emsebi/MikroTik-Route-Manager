@@ -365,10 +365,15 @@ def update(a,lid):
                     for ip in by_asn.get(asn,()):
                         provenance.setdefault((row['address'],ip),set()).add((asn,label))
             comments={key:dst.annotated_comment(dst.MARKER,values) for key,values in provenance.items()}
+            service_counts=[{'label':label,'asns':values,
+                             'count':len(set().union(*(by_asn.get(n,set()) for n in values))),
+                             'complete':all(n in by_asn for n in values)}
+                            for label,values in sources]
             result.update(prefixes=len(ips),sources=detail,fetch_seconds=fetch_elapsed,
-                          complete=not bool(errors or missing))
+                          services=service_counts,complete=not bool(errors or missing))
             if ips:
-                report['generated']={'at':int(time.time()),'count':len(ips),'complete':not bool(errors or missing)}
+                report['generated']={'at':int(time.time()),'count':len(ips),'complete':not bool(errors or missing),
+                                     'sources':detail,'services':service_counts}
             progress('Prefixes collected',len(ips),len(ips))
             messages.extend(errors)
             if missing:
@@ -501,8 +506,19 @@ def render(a,csrf,base,selected=''):
                 +'<label data-unified-filename '+('' if data['filename'] else 'hidden')+'>File name / نام فایل (.rsc)<input name="filename" maxlength="64" '+('required ' if data['filename'] else '')+'value="'+esc(data['filename'])+'"></label>'
                 +'<label><input type="checkbox" name="auto" value="1" '+('checked' if data['auto'] else '')+'> Auto update every 24h / بروزرسانی خودکار</label>'
                 +'<div class="profile-actions"><button>Save / ذخیره</button><button name="update_now" value="1">Save &amp; Update Now</button></div></form>')
+    def compact_counts(items):
+        return '<div class="profile-actions" style="gap:8px;flex-wrap:wrap;margin:8px 0">'+''.join(
+            '<span style="padding:5px 8px;border:1px solid #526384;border-radius:6px"><small>'+esc(label)+'</small> <strong dir="ltr">'+esc(value if value is not None else '—')+'</strong></span>'
+            for label,value in items)+'</div>'
+    known_counts=[previous_report(r).get('generated',{}).get('count') for r in entries]
+    known_counts=[v for v in known_counts if isinstance(v,int)]
     out='<section class="card"><h2>Destination Lists</h2><p class="muted">One definition: router, RSC publication or both. / یک تعریف برای روتر، فایل یا هر دو. IPv4 ASN prefixes; not exact application coverage. Shared ASN cache: 5 min. Update Now queues a job; refresh to see its result.</p><p><a href="#destinations" data-unified-refresh>Refresh status / بروزرسانی وضعیت</a></p><details class="card"><summary>+ New Destination List / لیست جدید</summary>'+form()+'</details></section>'
-    out+='<section class="card"><h3>List overview / خلاصه لیست‌ها</h3><p>Definitions / تعداد لیست‌ها: <strong>'+str(len(entries))+'</strong> · Router targets / لیست‌های متصل به روتر: <strong>'+str(sum(bool(r['router']) for r in entries))+'</strong> · Active / فعال: <strong>'+str(sum(not r['paused'] for r in entries))+'</strong> · Available files / فایل‌های موجود: <strong>'+str(sum(bool(r['filename']) and not r['paused'] and a.feed_path(r['filename']).is_file() for r in entries))+'</strong></p></section>'
+    out+='<section class="card"><h3>List overview / خلاصه لیست‌ها</h3>'+compact_counts([
+        ('Lists / لیست‌ها',len(entries)),
+        ('Active / فعال',sum(not r['paused'] for r in entries)),
+        ('Total prefixes across lists / مجموع Prefix لیست‌ها',sum(known_counts) if known_counts else None),
+        ('Counted lists / لیست‌های شمارش‌شده',str(len(known_counts))+'/'+str(len(entries)))])
+    out+='<small class="muted">Last collected counts per list; shared prefixes across lists may repeat. / آمار آخرین دریافت هر لیست؛ موارد مشترک بین لیست‌ها ممکن است تکرار شوند.</small></section>'
     for row in entries:
         result=json.loads(row['result'])
         report=previous_report(row)
@@ -517,8 +533,33 @@ def render(a,csrf,base,selected=''):
         out+='<section class="card"><h3>'+esc(row['label'])+' · <code>'+esc(row['address'])+'</code></h3>'
         out+='<p>'+esc(router_names.get(row['router'],'Archived' if row['router'] else 'None'))+' · '+esc(row['filename']+'.rsc' if row['filename'] else '—')+'</p>'
         out+='<p role="status">'+esc('Paused' if row['paused'] else row['status'])+'</p>'
-        out+='<h4>Generated prefixes / تعداد Prefix تولیدشده</h4>'
-        out+=metric_grid([('Unique IPv4 prefixes / مجموع یکتا',generated.get('count')),('ASN count / تعداد ASN',len({n for _,nums in json.loads(row['sources']) for n in nums}))])
+        configured=json.loads(row['sources'])
+        asn_detail={x['asn']:x for x in generated.get('sources',result.get('sources',[]))}
+        service_detail={(x['label'],tuple(x['asns'])):x for x in generated.get('services',result.get('services',[]))}
+        out+=compact_counts([('Unique IPv4 prefixes / مجموع یکتا',generated.get('count')),
+                             ('ASN count / تعداد ASN',len({n for _,nums in configured for n in nums}))]+
+                            ([('Router total records / کل رکورد روتر',stats.get('router_records'))] if row['router'] else [])+
+                            ([('Published prefixes / Prefix فایل',file_report.get('count') if not row['paused'] and a.feed_path(row['filename']).is_file() else None)] if row['filename'] else []))
+        if configured:
+            service_rows=[]
+            for label,nums in configured:
+                snapshot=service_detail.get((label,tuple(nums)),{})
+                single=asn_detail.get(nums[0],{}) if len(nums)==1 else {}
+                count=snapshot.get('count',single.get('count') if single.get('status') in ('OK','Cached') else None)
+                if snapshot and not snapshot.get('complete'):
+                    count=None
+                service_rows.append((label,nums,count))
+            service_rows.sort(key=lambda x:(x[2] is None,-(x[2] or 0),x[0].casefold()))
+            out+='<div style="overflow-x:auto"><table><thead><tr><th>Service / سرویس</th><th>Service prefixes / Prefix سرویس</th><th>ASN · Prefixes · Status</th></tr></thead><tbody>'
+            for label,nums,count in service_rows:
+                parts=[]
+                for n in sorted(nums,key=lambda n:(-asn_detail.get(n,{}).get('count',0),n)):
+                    d=asn_detail.get(n,{})
+                    value=d.get('count') if d.get('status') in ('OK','Cached') else None
+                    parts.append('AS'+str(n)+' · '+str(value if value is not None else '—')+' · '+d.get('status','Pending'))
+                out+='<tr><td>'+esc(label)+'</td><td dir="ltr"><strong>'+esc(count if count is not None else '—')+'</strong></td><td dir="ltr">'+ '<br>'.join(esc(p) for p in parts)+'</td></tr>'
+            out+='</tbody></table></div><small class="muted">Unique within each service; shared prefixes may overlap. — = unavailable; update to refresh. / تعداد یکتا در هر سرویس؛ موارد مشترک ممکن است تکرار شوند.</small>'
+        out+='<details><summary>Sync details / جزئیات بروزرسانی</summary>'
         out+='<p class="muted">Last collection / آخرین دریافت: '+stamp(generated.get('at',0))+(' · Partial / ناقص' if generated.get('complete') is False else '')+'</p>'
         if row['router']:
             out+='<h4>Router result / نتیجه ارسال به روتر</h4>'
@@ -532,14 +573,13 @@ def render(a,csrf,base,selected=''):
             out+=metric_grid([('Published prefixes / Prefix فایل منتشرشده',file_report.get('count') if exists else None)])
             out+='<p class="muted">'+('File available / فایل موجود · '+stamp(file_report.get('at',0)) if exists else 'No published file / فایل منتشرشده موجود نیست')+'</p>'
         out+='<p class="muted">Last complete success / آخرین موفقیت کامل: '+stamp(row['last_success'])+' · Last attempt / آخرین تلاش: '+stamp(row['attempted'])+'</p>'
-        out+='<p class="muted">'+esc(' | '.join(label+': '+', '.join('AS'+str(n) for n in nums) for label,nums in json.loads(row['sources'])))+'</p>'
+
+        if 'elapsed_seconds' in result:
+            out+='<p class="muted" dir="ltr">Time: '+str(result['elapsed_seconds'])+' s · ASN: '+str(result.get('fetch_seconds','—'))+' s · Router: '+str(result.get('router_seconds','—'))+' s · File: '+str(result.get('file_seconds','—'))+' s</p>'
+        out+='</details>'
         if row['status']=='Updating' and result.get('progress'):
             p=result['progress']
             out+='<p class="muted" dir="ltr">'+esc(p['stage'])+' · '+str(p['done'])+'/'+str(p['total'])+' · '+str(p['elapsed'])+' s</p>'
-        if 'elapsed_seconds' in result:
-            out+='<p class="muted" dir="ltr">Time: '+str(result['elapsed_seconds'])+' s · ASN: '+str(result.get('fetch_seconds','—'))+' s · Router: '+str(result.get('router_seconds','—'))+' s · File: '+str(result.get('file_seconds','—'))+' s</p>'
-        if result.get('sources'):
-            out+='<details><summary>ASN status / وضعیت منابع</summary><table><tr><th>ASN</th><th>Prefixes</th><th>Status</th></tr>'+''.join('<tr><td>AS'+str(x['asn'])+'</td><td>'+str(x['count'])+'</td><td>'+esc(x['status'])+'</td></tr>' for x in result['sources'])+'</table></details>'
         field=csrf+'<input type="hidden" name="list_id" value="'+esc(row['id'])+'">'
         out+='<div class="router-actions">'
         if not row['paused']:

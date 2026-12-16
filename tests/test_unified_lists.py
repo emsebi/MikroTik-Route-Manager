@@ -198,7 +198,12 @@ class UnifiedTest(unittest.TestCase):
         report=result['last_verified']
         self.assertEqual(report['file']['count'],2)
         self.assertEqual(report['generated']['count'],2)
+        self.assertEqual(report['generated']['services'],[{'label':'Google','asns':[15169],'count':2,'complete':True}])
         html=u.render(self.a,'','https://example.org')
+        self.assertIn('AS15169 · 2 · OK',html)
+        self.assertIn('Service prefixes / Prefix سرویس',html)
+        self.assertIn('Total prefixes across lists',html)
+        self.assertIn('Sync details / جزئیات بروزرسانی',html)
         for label in ('Router total records','Verified desired','Updated comments','Published prefixes','List overview'):
             self.assertIn(label,html)
         with patch.object(app,'router_request',side_effect=RuntimeError('Router unavailable')):
