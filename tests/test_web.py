@@ -287,11 +287,11 @@ class WebTest(unittest.TestCase):
             saved = self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
             self.assertIn('پروفایل تغییر کرد',saved)
             active_lists = {o['list_name'] for o in app.all_options()
-                            if o['id'] in app.selection_for('ppp:TEST')}
+                            if o['id'] in app.session_selection(sessions[0])}
             self.assertEqual(active_lists,{'VPN1'})
             self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
             active_lists = {o['list_name'] for o in app.all_options()
-                            if o['id'] in app.selection_for('ppp:TEST')}
+                            if o['id'] in app.session_selection(sessions[0])}
             self.assertEqual(active_lists,{'VPN1'})
 
     def test_user_home_and_admin_login_do_not_wait_for_destination_sync(self):
@@ -414,7 +414,8 @@ class WebTest(unittest.TestCase):
             forms=re.findall(r'<form method="post" action="/admin/user/route">(.*?)</form>',refreshed,re.S)
             self.assertIn(f'value="{b}" class="online-route-button is-active" aria-pressed="true" disabled',forms[0])
             self.assertIn(f'value="{a}" class="online-route-button is-active" aria-pressed="true" disabled',forms[1])
-            self.assertEqual(app.selection_for('ppp:TEST'),b_ids)
+            self.assertEqual(app.selection_for('ppp:TEST'),a_ids)
+            self.assertEqual(app.session_selection(dict(sessions[0],session_id='new-session')),a_ids)
             self.assertEqual(app.get_policy('ppp:TEST')['allowed'],a_ids)
 
     def test_admin_online_sessions_are_compact_by_username(self):
@@ -452,7 +453,7 @@ class WebTest(unittest.TestCase):
             saved=self.post('/select-profile',{'csrf':csrf,'group_id':str(gid)})
             self.assertIn('پروفایل تغییر کرد',saved)
             selected={o['list_name'] for o in app.all_options()
-                      if o['id'] in app.selection_for('ppp:TEST')}
+                      if o['id'] in app.session_selection(sessions[0])}
             self.assertEqual(selected,{'GER-1'})
             app.delete_user_groups('ppp:TEST')
             self.assertFalse(app.get_policy('ppp:TEST')['can_change'])
@@ -615,7 +616,7 @@ class WebTest(unittest.TestCase):
             changed=self.post('/hotspot/select',{'csrf':csrf,'group_id':str(germany)})
             self.assertIn('✓ مسیر اینترنت تغییر کرد',changed)
             self.assertEqual({o['list_name'] for o in app.all_options()
-                              if o['id'] in app.selection_for('hotspot:USER1')},
+                              if o['id'] in app.session_selection(sessions[0])},
                              {'GERMANY'})
             app.delete_user_groups('hotspot:USER1')
             with self.assertRaises(urllib.error.HTTPError) as rejection:

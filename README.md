@@ -36,7 +36,7 @@ curl -fL https://raw.githubusercontent.com/emsebi/MikroTik-Route-Manager/main/in
 
 - Identify active PPP/OpenVPN and HotSpot sessions by the real client IP; no separate user login.
 - One active profile per connection, multiple source Address Lists per profile.
-- Profile icons, global and per-user defaults, allowed profiles, remembered selection and admin overrides.
+- Profile icons, global and per-user defaults, allowed profiles and session-only overrides. New connections always use the administrator-configured personal or global default.
 - Per-router profile and permission storage; two routers may have the same username or profile name without sharing data.
 - View online users and switch their permitted route from the administrator panel.
 - Existing MikroTik routing, Mangle, NAT and firewall rules decide the actual traffic path. Existing flows may need to reconnect after an egress IP change.

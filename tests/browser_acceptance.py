@@ -76,6 +76,7 @@ with sync_playwright() as p:
             expect(page.locator('[data-admin-panel="destinations"]')).to_be_visible()
         # Add-router draft must not trap the administrator or change the current router.
         def open_add_router():
+            page.locator('[data-admin-tab="settings"]').click()
             page.locator('a[href*="new=1"]').click()
             expect(page.locator('[data-admin-panel="add-router"]')).to_be_visible()
             expect(page.locator('[data-admin-tab="add-router"]')).to_have_attribute('aria-selected','true')

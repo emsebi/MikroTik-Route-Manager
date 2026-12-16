@@ -74,7 +74,7 @@ class TestRouteManager(unittest.TestCase):
         app.set_selection('admin','ppp:EMS1',[],s,privileged=True)
         self.assertEqual(len([e for e in self.fake.entries if e['address']=='10.8.0.10']),0)
         # Empty selection remains empty instead of resetting defaults.
-        self.assertEqual(app.selection_for('ppp:EMS1'),[])
+        self.assertEqual(app.session_selection(s[0]),[])
     def test_stale_ip_removed_on_reconnect(self):
         app.reconcile_all()
         self.fake.sessions[0]['address']='10.8.0.99'
@@ -141,7 +141,7 @@ class TestRouteManager(unittest.TestCase):
         self.assertEqual(k, app.session_secret())
         self.assertGreaterEqual(len(k),32)
 
-    def test_unregistered_follow_global_default_registered_keep_last_choice(self):
+    def test_all_new_sessions_follow_admin_default_not_legacy_choice(self):
         first = app.save_group('First default',['TEST_FIRST'])
         second = app.save_group('Second default',['TEST_SECOND'])
         app.set_default_group(first)
@@ -153,7 +153,7 @@ class TestRouteManager(unittest.TestCase):
         app.set_default_group(second)
         second_ids = [o['id'] for o in app.all_options() if o['list_name']=='TEST_SECOND']
         self.assertEqual(app.selection_for('ppp:UNKNOWN'),second_ids)
-        self.assertEqual(app.selection_for('ppp:KNOWN'),first_ids)
+        self.assertEqual(app.selection_for('ppp:KNOWN'),second_ids)
         app.delete_user_groups('ppp:KNOWN')
         self.assertEqual(app.selection_for('ppp:KNOWN'),second_ids)
 
@@ -176,19 +176,38 @@ class TestRouteManager(unittest.TestCase):
         self.assertEqual(lists(),{'PERSONAL_A'})
         target=[o['id'] for o in app.all_options() if o['list_name']=='PERSONAL_B']
         app.set_selection('admin',principal,target,app.active_sessions(),privileged=True,register=True)
-        self.assertEqual(lists(),{'PERSONAL_B'})
+        self.assertEqual(lists(),{'PERSONAL_A'})
         self.assertEqual({e['list'] for e in self.fake.entries if e['address']=='10.8.0.10'},{'PERSONAL_B'})
         self.assertFalse(set(target).issubset(set(app.get_policy(principal)['allowed'])))
         self.fake.sessions[0]['address']='10.8.0.99'
         app.reconcile_all()
-        self.assertEqual({e['list'] for e in self.fake.entries if e['address']=='10.8.0.99'},{'PERSONAL_B'})
+        self.assertEqual({e['list'] for e in self.fake.entries if e['address']=='10.8.0.99'},{'PERSONAL_A'})
         app.save_user_groups(principal,[a],a)
-        self.assertEqual(lists(),{'PERSONAL_B'})
+        self.assertEqual(lists(),{'PERSONAL_A'})
         app.save_user_groups(principal,[a],0)
         self.assertNotEqual(lists(),{'PERSONAL_B'})
         app.set_selection('admin','ppp:EMS2',target,app.active_sessions(),privileged=True,register=True)
-        self.assertEqual(app.selection_for('ppp:EMS2'),target)
+        self.assertEqual(app.session_selection(next(s for s in app.active_sessions() if s['principal']=='ppp:EMS2')),target)
         self.assertFalse(app.get_policy('ppp:EMS2')['can_change'])
+
+    def test_user_route_isolated_between_sessions_and_reconnect(self):
+        from unittest.mock import patch
+        a=app.save_group('Default test',['TEST_DEFAULT'])
+        b=app.save_group('Changed test',['TEST_CHANGED'])
+        principal='ppp:EMS1'
+        app.save_user_groups(principal,[a,b],a)
+        one={'principal':principal,'ip':'10.8.0.10','session_id':'*11'}
+        two={'principal':principal,'ip':'10.8.0.20','session_id':'*12'}
+        default=app.selection_for(principal)
+        target=[o['id'] for o in app.all_options() if o['group_id']==b]
+        with patch.object(app,'reconcile_session',return_value={} ) as sync:
+            app.select_profile('user:'+principal,principal,b,'',[one,two],one['ip'])
+            sync.assert_called_once_with(one,target)
+        self.assertEqual(app.session_selection(one),target)
+        self.assertEqual(app.session_selection(two),default)
+        self.assertEqual(app.selection_for(principal),default)
+        self.assertEqual(app.session_selection(dict(one,session_id='*13')),default)
+        self.assertEqual(app.session_selection(dict(one,ip='10.8.0.30')),default)
 
     def test_profile_backup_roundtrip_and_invalid_restore_is_atomic(self):
         gid=app.save_group('Backup profile',['BACKUP_TEST'])

@@ -480,15 +480,15 @@ def ros_quote(value):
     return '"'+str(value).replace('\\','\\\\').replace('"','\\"').replace('$','\\$').replace('\r','').replace('\n','\\n')+'"'
 
 def render(a,csrf,base,selected=''):
-    entries=rows(a)
+    entries=[r for r in rows(a) if not selected or not r['router'] or r['router']==selected]
     presets=catalog(a)
     router_rows=a.routers()
     router_names={r['id']:r['name'] for r in router_rows}
     def stamp(value):
         return time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(value)) if value else '—'
     def row_input(label='',nums=''):
-        return '<div class="grid" data-unified-asn><label>Service / نام سرویس<input name="asn_label" maxlength="70" value="'+esc(label)+'"></label><label>ASN<input name="asn_value" value="'+esc(nums)+'" placeholder="AS15169, AS36040"></label><button type="button" class="secondary" data-unified-remove>Remove / حذف</button></div>'
-    options='<option value="">ASN Library / بانک ASN</option>'+''.join('<option value="'+esc(', '.join(map(str,v[1])))+'" data-name="'+esc(v[0])+'">'+esc(v[0])+' · '+esc(', '.join('AS'+str(n) for n in v[1]))+'</option>' for v in sorted(presets.values(),key=lambda x:x[0].lower()) if v[1])
+        return '<div class="grid" data-unified-asn><label>Service / نام سرویس<input placeholder="e.g. Google" name="asn_label" maxlength="70" value="'+esc(label)+'"></label><label>ASN<input name="asn_value" value="'+esc(nums)+'" placeholder="AS15169, AS36040"></label><button type="button" class="secondary" data-unified-remove>Remove / حذف</button></div>'
+    options='<option value="">Select a ready-made service / انتخاب سرویس آماده</option>'+''.join('<option value="'+esc(', '.join(map(str,v[1])))+'" data-name="'+esc(v[0])+'">'+esc(v[0])+' · '+esc(', '.join('AS'+str(n) for n in v[1]))+'</option>' for v in sorted(presets.values(),key=lambda x:x[0].lower()) if v[1])
     def form(row=None):
         data=row or {'id':'','label':'','address':'','router':selected,'sources':'[]','filename':'','auto':1}
         sources=json.loads(data['sources'])
@@ -501,7 +501,9 @@ def render(a,csrf,base,selected=''):
                 +'<label>Address List<input name="address" maxlength="64" required value="'+esc(data['address'])+'"></label>'
                 +'<label>Router / روتر<select name="target_router">'+routers_html+'</select></label></div>'
                 +'<div data-unified-sources>'+(''.join(row_input(label,', '.join(map(str,nums))) for label,nums in sources) or row_input())+'</div>'
-                +'<template data-unified-template>'+row_input()+'</template><div class="profile-actions"><button type="button" class="secondary" data-unified-add>+ ASN List</button><select data-unified-preset>'+options+'</select><button type="button" class="secondary" data-unified-add-preset>+ Add from library / افزودن</button></div>'
+                +'<template data-unified-template>'+row_input()+'</template>'
+                +'<div class="grid" style="margin:10px 0"><div><strong>1. Manual ASN / ثبت دستی ASN</strong><p class="muted">Enter a service name and one or more AS numbers. / نام سرویس و شماره ASN را دستی وارد کنید.</p><button type="button" class="secondary" data-unified-add>+ Add manual ASN / ثبت دستی</button></div>'
+                +'<div><strong>2. ASN Library / لیست‌های آماده</strong><p class="muted">Choose a service to add its preset ASNs. You can edit them before saving. / سرویس آماده را انتخاب کنید؛ ASNها قبل از ذخیره قابل ویرایش هستند.</p><select aria-label="ASN Library" data-unified-preset>'+options+'</select><button type="button" class="secondary" data-unified-add-preset>+ Add selected service / افزودن سرویس</button><small class="muted">Representative networks, not exclusive app IPs. Shared infrastructure may include other services. / شبکه‌های نمونه؛ ممکن است سرویس‌های دیگر را نیز شامل شوند.</small></div></div>'
                 +'<label><input type="checkbox" name="publish" value="1" data-unified-publish '+('checked' if data['filename'] else '')+'> Publish RSC / انتشار فایل</label>'
                 +'<label data-unified-filename '+('' if data['filename'] else 'hidden')+'>File name / نام فایل (.rsc)<input name="filename" maxlength="64" '+('required ' if data['filename'] else '')+'value="'+esc(data['filename'])+'"></label>'
                 +'<label><input type="checkbox" name="auto" value="1" '+('checked' if data['auto'] else '')+'> Auto update every 24h / بروزرسانی خودکار</label>'

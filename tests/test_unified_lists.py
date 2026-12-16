@@ -202,6 +202,8 @@ class UnifiedTest(unittest.TestCase):
         html=u.render(self.a,'','https://example.org')
         self.assertIn('AS15169 · 2 · OK',html)
         self.assertIn('Service prefixes / Prefix سرویس',html)
+        self.assertIn('Manual ASN / ثبت دستی ASN',html)
+        self.assertIn('ASN Library / لیست‌های آماده',html)
         self.assertIn('Total prefixes across lists',html)
         self.assertIn('Sync details / جزئیات بروزرسانی',html)
         for label in ('Router total records','Verified desired','Updated comments','Published prefixes','List overview'):
